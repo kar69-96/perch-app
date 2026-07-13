@@ -166,10 +166,12 @@ struct SendReviewEditorView: View {
         .padding(.bottom, 14)
         .frame(width: 500)
         .background(
-            // Slightly-opaque black glass: behind-window blur under a dark tint.
+            // Slightly-opaque smoky glass (the terminal-like look the user picked):
+            // behind-window blur under a translucent slate tint, so the desktop
+            // shows through faintly and the text sits directly on the tint.
             ZStack {
                 BehindWindowBlurView()
-                Color.black.opacity(0.55)
+                Color(red: 0.16, green: 0.165, blue: 0.20).opacity(0.55)
             }
         )
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -216,19 +218,18 @@ struct SendReviewEditorView: View {
     }
 
     private func envelopeLine(label: String, @ViewBuilder content: () -> some View) -> some View {
+        // No rules, no boxes — dim label + text straight on the tint, per the
+        // picked terminal-like look.
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(label)
                 .font(.system(size: 9, weight: .bold))
                 .kerning(0.8)
-                .foregroundStyle(Color(white: 0.43))
+                .foregroundStyle(Color.white.opacity(0.38))
                 .frame(width: 50, alignment: .leading)
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 6)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
-        }
+        .padding(.vertical, 4)
     }
 
     /// An envelope field that is a live text field when the sidecar can write the
@@ -307,9 +308,6 @@ struct SendReviewEditorView: View {
             .sendReviewPointingHandCursor()
         }
         .padding(.top, 10)
-        .overlay(alignment: .top) {
-            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
-        }
     }
 
     /// The attachments as one quiet inline line: each name with its remove ✕,
