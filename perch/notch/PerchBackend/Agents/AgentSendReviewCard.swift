@@ -92,7 +92,9 @@ struct AgentSendReviewCardView: View {
             // a sibling Rectangle greedily accepts the stage's full height and
             // stretches a one-line quote into a tall empty block.
             .overlay(alignment: .leading) {
-                Capsule().fill(DS.Colors.warning).frame(width: 2)
+                // Blue, matching the Edit pencil: the quote is the editable
+                // content; amber stays the run-status color (glow, waiting).
+                Capsule().fill(DS.Colors.info).frame(width: 2)
             }
             .padding(.vertical, 2)
     }
