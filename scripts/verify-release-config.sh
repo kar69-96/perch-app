@@ -170,6 +170,15 @@ else
   fail "PerchLocalBrowserEnabled is present in a beta build — the dev-only browser lane leaked to users"
 fi
 
+# PerchBuilderEnabled turns on the `build` tool: a coding subagent that writes AND EXECUTES
+# code on the machine. It is sandboxed, but it must never reach beta users until we choose to
+# ship it — this is the loudest leak guard we have.
+if plist_absent PerchBuilderEnabled; then
+  pass "PerchBuilderEnabled is not baked into the release (the coding subagent stays dev-only)"
+else
+  fail "PerchBuilderEnabled is present in a beta build — the dev-only code-executing build tool leaked to users"
+fi
+
 # PerchComposioDirect is the DEV-ONLY flag that reaches Composio directly with the
 # sidecar's own dev key. If it leaked into a beta build, the release would bypass the
 # Worker proxy — shipping the real project key on user machines and dropping per-user

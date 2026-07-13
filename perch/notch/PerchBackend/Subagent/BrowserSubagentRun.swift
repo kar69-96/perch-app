@@ -201,6 +201,16 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
         steps.append(AgentStep(label: label))
     }
 
+    /// Records one human-readable step reported by a long-running tool ("Wrote convert.py",
+    /// "Live at …"), from the sidecar's `subagent.progress` event.
+    ///
+    /// Needed because a `build` runs for minutes inside a SINGLE tool call: the run's state
+    /// stays `.working` the entire time, so without these the thread shows one frozen
+    /// "Working" and the user cannot tell progress from a hang.
+    func recordProgress(_ description: String) {
+        appendStep(description)
+    }
+
     func update(state: BrowserSubagentState) {
         subagentState = state
         // The gate is over once the sidecar leaves login_gate (cancelled, errored,

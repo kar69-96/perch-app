@@ -74,6 +74,17 @@ final class BrowserSubagentProcessSupervisor {
         return ["1", "true", "yes", "on"].contains(raw.lowercased())
     }
 
+    /// Whether this build opted into the DEV-ONLY `build` tool (the coding subagent), via the
+    /// Info.plist `PerchBuilderEnabled` flag. Dev builds set it; the signed release strips it,
+    /// so it is false (the safe default) for beta users — the sidecar then never registers the
+    /// `build` tool, and no model-written code is ever executed on a user's machine.
+    private static var isBuilderEnabled: Bool {
+        guard let raw = AppBundleConfiguration.stringValue(forKey: "PerchBuilderEnabled") else {
+            return false
+        }
+        return ["1", "true", "yes", "on"].contains(raw.lowercased())
+    }
+
     /// Whether this build reaches Composio DIRECTLY instead of through the Worker
     /// proxy, via the Info.plist `PerchComposioDirect` flag. DEV-ONLY: dev builds
     /// (`build-perch-dev.sh`) set it so the app injects NO Composio env and the
@@ -252,6 +263,15 @@ final class BrowserSubagentProcessSupervisor {
         // registers the browser tool, so no local Chrome is launched for beta users.
         if Self.isLocalBrowserEnabled {
             environment["PERCH_LOCAL_BROWSER_ENABLED"] = "1"
+        }
+
+        // The `build` tool (the coding subagent, which WRITES AND EXECUTES CODE) is DEV-ONLY,
+        // gated exactly like the browser lane above. Dev builds set PerchBuilderEnabled (see
+        // build-perch-dev.sh); the signed release strips it (see package-release.sh).
+        // Absent/false → the sidecar never registers the `build` tool and drops its bullet
+        // from the prompt, so a beta user's machine never runs model-written code.
+        if Self.isBuilderEnabled {
+            environment["PERCH_BUILDER_ENABLED"] = "1"
         }
 
         process.environment = environment

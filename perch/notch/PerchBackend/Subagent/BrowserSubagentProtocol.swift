@@ -51,6 +51,10 @@ enum BrowserSubagentEventMethod {
     // Asks the app to connect one or more Composio toolkits the task needs but the
     // user has not connected yet (params carry "toolkits": [slug]).
     static let connectionRequired = "subagent.connectionRequired"
+    // A human-readable step inside a long-running tool (params carry "description" and
+    // "family"). A build can take minutes; without this the notch shows a spinner and the
+    // user cannot tell progress from a hang.
+    static let progress = "subagent.progress"
     static let done = "subagent.done"
     static let error = "subagent.error"
     // The model needs a free-form answer from the user before it can finish (the
@@ -118,6 +122,9 @@ enum BrowserSubagentEvent {
     // The task needs Composio toolkits the user hasn't connected. The app shows the
     // connect popup(s), then answers with connectionComplete.
     case connectionRequired(subagentId: String, toolkitSlugs: [String])
+    // One human-readable step inside a long-running tool ("Wrote convert.py", "Live at …").
+    // Shown live under the run's orb in the Agents tab.
+    case progress(subagentId: String, family: String, description: String)
     case done(subagentId: String, handoffWindowReady: Bool, finalUrl: String?, resultSummary: String?, deliverableLabel: String?)
     case error(subagentId: String, message: String)
     // The task needs a free-form answer from the user (ask_user). The app speaks the
@@ -173,6 +180,16 @@ enum BrowserSubagentEvent {
             // manager can no-op rather than fail to parse.
             let toolkitSlugs = (params["toolkits"] as? [String]) ?? []
             return .connectionRequired(subagentId: subagentId, toolkitSlugs: toolkitSlugs)
+
+        case BrowserSubagentEventMethod.progress:
+            guard let description = (params["description"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !description.isEmpty else { return nil }
+            return .progress(
+                subagentId: subagentId,
+                family: params["family"] as? String ?? "",
+                description: description
+            )
 
         case BrowserSubagentEventMethod.done:
             let handoffWindowReady = params["handoffWindowReady"] as? Bool ?? false

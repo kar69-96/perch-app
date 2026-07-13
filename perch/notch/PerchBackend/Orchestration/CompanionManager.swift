@@ -409,6 +409,16 @@ final class CompanionManager: ObservableObject {
     /// agent carries its own originating run document on its `BrowserSubagentRun`, so
     /// a late completion still lands in the turn that started it.)
     private var activeRun: PerchRunLog.RunDocument?
+
+    /// Absolute paths of the files/folders the user attached to the turn being processed.
+    ///
+    /// These have to survive the hop from the send to the background task: the user types
+    /// "convert these to excel" with a folder attached, the model answers with a
+    /// `[BACKGROUND_TASK:…]` tag, and only THEN is the agent spawned — by which point the
+    /// composer has already been cleared. Holding them for the turn is what lets the agent
+    /// know which files "these" are; without it the spawned task refers to nothing.
+    private var attachmentPathsForCurrentTurn: [String] = []
+
     /// Scheduled clear of `backgroundTaskCompletionText` so the result bubble
     /// auto-dismisses after the user has had time to read it.
     private var backgroundTaskCompletionClearTask: Task<Void, Never>?
@@ -1520,16 +1530,35 @@ final class CompanionManager: ObservableObject {
     /// Claude → spoken reply → pointing / background task), so typing and
     /// talking are interchangeable. Called from the menu bar panel's text field.
     func sendTypedMessage(_ text: String) {
-        sendTypedMessage(text, attachments: [])
+        sendTypedMessage(text, attachments: [], fileAttachments: [])
     }
 
-    /// Typed message from the notch composer, optionally carrying image
-    /// attachments. Images ride the vision path alongside (or in place of) the
-    /// screen capture so Perch reasons about exactly what the user attached.
     func sendTypedMessage(_ text: String, attachments: [NotchTextInputAttachment]) {
+        sendTypedMessage(text, attachments: attachments, fileAttachments: [])
+    }
+
+    /// Typed message from the notch composer, optionally carrying image and file/folder
+    /// attachments.
+    ///
+    /// The two kinds travel by different routes, on purpose: **images** ride the vision path
+    /// as pixels alongside (or in place of) the screen capture, so Perch can *look* at them.
+    /// **Files and folders** ride as PATHS — looking at a folder of CSVs is useless; an agent
+    /// needs to open them. Their paths are held for this turn and handed to the background
+    /// agent, which passes them to the build tool as readable inputs.
+    func sendTypedMessage(
+        _ text: String,
+        attachments: [NotchTextInputAttachment],
+        fileAttachments: [NotchFileAttachment]
+    ) {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Allow an image-only send (no text) — the attachments carry the request.
-        guard !trimmedText.isEmpty || !attachments.isEmpty else { return }
+        // Allow an attachment-only send (no text) — the attachments carry the request.
+        guard !trimmedText.isEmpty || !attachments.isEmpty || !fileAttachments.isEmpty else {
+            return
+        }
+
+        // Hold the dropped paths for this turn so the background agent (spawned later, after
+        // the model replies with a [BACKGROUND_TASK:…] tag) still knows what "these" means.
+        attachmentPathsForCurrentTurn = fileAttachments.map(\.path)
 
         // Pre-label the attachment images so the send path never touches image work.
         let attachmentImages: [(data: Data, label: String)] = attachments.enumerated().map { index, attachment in
@@ -1561,11 +1590,34 @@ final class CompanionManager: ObservableObject {
         elevenLabsTTSClient.stopPlayback()
         clearDetectedElementLocation()
 
-        // When the user attaches images without typing anything, give the model a
+        // When the user attaches something without typing anything, give the model a
         // minimal instruction so the prompt is never empty.
-        let effectiveTranscript = trimmedText.isEmpty
-            ? "Take a look at the attached image\(attachments.count == 1 ? "" : "s")."
-            : trimmedText
+        let baseTranscript: String
+        if !trimmedText.isEmpty {
+            baseTranscript = trimmedText
+        } else if !attachments.isEmpty {
+            baseTranscript = "Take a look at the attached image\(attachments.count == 1 ? "" : "s")."
+        } else {
+            baseTranscript = "Take a look at the attached file\(fileAttachments.count == 1 ? "" : "s")."
+        }
+
+        // Name the attached files in the transcript. The model has to KNOW a folder came with
+        // the message to decide this is a job for the agent — it never sees the attachment
+        // list otherwise, so "convert these to excel" would read as a question about nothing.
+        let effectiveTranscript: String
+        if fileAttachments.isEmpty {
+            effectiveTranscript = baseTranscript
+        } else {
+            let describedFiles = fileAttachments
+                .map { "\($0.fileName) (\($0.isDirectory ? "folder" : "file")): \($0.path)" }
+                .joined(separator: "\n")
+            effectiveTranscript = """
+            \(baseTranscript)
+
+            [The user attached these files/folders — this is what they are referring to:
+            \(describedFiles)]
+            """
+        }
 
         lastTranscript = effectiveTranscript
         print("⌨️ Companion received typed message: \(effectiveTranscript) [\(attachments.count) attachment(s)]")
@@ -2017,8 +2069,17 @@ final class CompanionManager: ObservableObject {
         // task description and this document ride on the run object the manager
         // creates, so a concurrent later task never overwrites them.
         let runForBackgroundTask = activeRun
+        // The files the user attached to THIS turn ride along: they are the subject of the
+        // task ("convert these to excel"), and the agent cannot do the work without them.
+        let attachmentPathsForTask = attachmentPathsForCurrentTurn
         PerchRunLog.append(runForBackgroundTask, .action, "handing task to browser subagent: \(task)")
-        Task { await browserSubagentManager.startTask(task, runDocument: runForBackgroundTask) }
+        Task {
+            await browserSubagentManager.startTask(
+                task,
+                runDocument: runForBackgroundTask,
+                attachmentPaths: attachmentPathsForTask
+            )
+        }
 
         // History records the FULL task, not just the vague "on it!" — a later
         // elliptical turn must be able to see WHAT was started (and, via the

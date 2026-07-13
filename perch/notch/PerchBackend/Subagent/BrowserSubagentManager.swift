@@ -152,8 +152,16 @@ final class BrowserSubagentManager: ObservableObject {
     /// originating turn's trace doc; the agent's lifecycle and executed AppleScript
     /// are appended to it as the run progresses. Returns the spawned run, or `nil`
     /// if the spawn failed.
+    /// `attachmentPaths` are the files/folders the user handed to Perch with this task (a
+    /// folder dropped on the notch). They are the SUBJECT of the request — "convert these to
+    /// excel" cannot be executed without them — and reach the sidecar as readable inputs for
+    /// the build tool.
     @discardableResult
-    func startTask(_ task: String, runDocument: PerchRunLog.RunDocument? = nil) async -> BrowserSubagentRun? {
+    func startTask(
+        _ task: String,
+        runDocument: PerchRunLog.RunDocument? = nil,
+        attachmentPaths: [String] = []
+    ) async -> BrowserSubagentRun? {
         PerchRunLog.append(runDocument, .action, "subagent.startTask: \(task)")
         do {
             // Capture which native app the user is looking at BEFORE we touch the
@@ -197,6 +205,9 @@ final class BrowserSubagentManager: ObservableObject {
                     // Always embedded (it's small); only consulted if the planner routes
                     // this task to the dashboard family.
                     "dashboardWidgets": DashboardAgentApplier.shared.snapshot(),
+                    // Files/folders the user attached to this task. The sidecar surfaces them
+                    // as session facts and hands them to the build tool as readable inputs.
+                    "attachments": attachmentPaths,
                 ]
             )
             guard let subagentId = result["subagentId"] as? String else {
@@ -467,6 +478,14 @@ final class BrowserSubagentManager: ObservableObject {
                     id: actionId, subagentId: subagentId, description: description, tier: tier
                 )
             )
+
+        case let .progress(subagentId, family, description):
+            guard let activeRun = run(for: subagentId) else { return }
+            // A build runs for minutes inside ONE tool call, so the run's state stays
+            // "working" the whole time. These steps are the only thing that distinguishes
+            // real progress from a hang — they become the live line under the run's orb.
+            activeRun.recordProgress(description)
+            PerchRunLog.append(activeRun.runDocument, .state, "\(family): \(description)")
 
         case let .loginGate(subagentId, message):
             guard let activeRun = run(for: subagentId) else { return }
