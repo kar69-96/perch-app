@@ -147,8 +147,6 @@ struct SendReviewEditorView: View {
         _attachments = State(initialValue: sendReview.attachments)
     }
 
-    private var isEmail: Bool { sendReview.channel == "email" }
-
     private func isEditable(_ fieldName: String) -> Bool {
         sendReview.editableFields.contains(fieldName)
     }
@@ -207,14 +205,15 @@ struct SendReviewEditorView: View {
                     editableField("Recipient", text: $toText, fieldName: "to")
                 }
             }
-            // CC stays out of the bare view unless the draft actually carries one
-            // (then the user must be able to see and fix it).
-            if isEmail && !sendReview.cc.isEmpty {
+            // Every remaining line is presence-driven, never app-driven: a row
+            // exists exactly when the draft carries that field (or the sidecar can
+            // write it back) — so the one editor ports to any written task.
+            if !sendReview.cc.isEmpty {
                 envelopeLine(label: "CC") {
                     editableField("Cc", text: $ccText, fieldName: "cc")
                 }
             }
-            if isEmail {
+            if sendReview.subject != nil || isEditable("subject") {
                 envelopeLine(label: "SUBJECT") {
                     editableField("Subject", text: $subjectText, fieldName: "subject")
                 }
