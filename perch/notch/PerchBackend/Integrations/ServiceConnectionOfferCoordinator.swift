@@ -66,6 +66,36 @@ enum ServiceConnectState: Equatable {
     case failed
 }
 
+/// The card's copy, owned by the offer rather than by any one surface — the notch
+/// home (proactive nag) and the Agents tab (a run blocked on `connect_app`) render
+/// the same offer in different places and must say the same thing.
+extension ServiceConnectionOffer {
+
+    func headline(for connectState: ServiceConnectState) -> String {
+        switch connectState {
+        case .idle: return "Connect \(displayName) to Perch?"
+        case .connecting: return "Connecting \(displayName)…"
+        case .connected: return "\(displayName) connected"
+        case .failed: return "Couldn't connect \(displayName)"
+        }
+    }
+
+    func detail(for connectState: ServiceConnectState) -> String {
+        switch connectState {
+        case .idle:
+            return capabilityHint ?? "so Perch can finish your task"
+        case .connecting:
+            return kind == .composio
+                ? "Finish signing in — I opened it in your browser."
+                : "Turning it on…"
+        case .connected:
+            return "All set — Perch can use it now."
+        case .failed:
+            return "No changes made — I'll handle it in the browser instead."
+        }
+    }
+}
+
 /// Runs the actual connect side effect (Composio OAuth spawn / native enable +
 /// permission nudge) and reports the outcome. Abstracted so the coordinator is
 /// testable without spawning processes.
@@ -127,11 +157,36 @@ final class ServiceConnectionOfferCoordinator: ObservableObject {
     /// or fall back. `nil` for ordinary proactive offers.
     private var agentRequestResolution: ((Bool) -> Void)?
 
+    /// The run whose task is blocked on the current offer — set for an agent-driven
+    /// request, `nil` for a proactive nag. It is the offer's PRESENTATION owner: an
+    /// agent's connect card renders inside that run's Agents-tab stage (where the
+    /// user can see which agent is asking), never on the notch home. Unlike
+    /// `agentRequestResolution` — which clears the moment the gate resolves so the
+    /// agent resumes immediately — this survives until `currentOffer` itself clears,
+    /// so the "Connected ✓" / "Couldn't connect" confirmation lingers on the same
+    /// surface that asked instead of jumping to home mid-animation.
+    @Published private(set) var agentRequestSubagentId: String?
+
     /// True while the current offer is an agent-driven blocking request (a running
     /// task needs the toolkit), not a proactive nag. The panel manager reads this to
     /// PIN the popup open — an agent request must stay until the user presses a
     /// button (Connect / Not now), never dismissing on an incidental click-outside.
     var currentOfferIsAgentRequest: Bool { agentRequestResolution != nil }
+
+    /// The offer the notch HOME surface should render — proactive nags only. An
+    /// agent-driven request renders in the Agents tab instead (see
+    /// `agentStageOffer(forSubagentId:)`), so home must not double-render it.
+    var homeSurfaceOffer: ServiceConnectionOffer? {
+        agentRequestSubagentId == nil ? currentOffer : nil
+    }
+
+    /// The offer one Agents-tab run stage should render — the connect card for the
+    /// run whose task is blocked on it. `nil` for every other run (and for proactive
+    /// nags, which belong to home).
+    func agentStageOffer(forSubagentId subagentId: String) -> ServiceConnectionOffer? {
+        guard agentRequestSubagentId == subagentId else { return nil }
+        return currentOffer
+    }
 
     init(
         manifestReader: ComposioManifestReader,
@@ -228,9 +283,11 @@ final class ServiceConnectionOfferCoordinator: ObservableObject {
     /// the don't-nag gates (dwell / snooze / session) — the agent is acting on the
     /// user's explicit task. Calls `onResolved(true)` once connected, `false` if the
     /// connect fails or the user dismisses (the caller then falls back to the web
-    /// lane). Reuses the same surface + connect machinery.
+    /// lane). Reuses the same connect machinery as a proactive offer, but renders on
+    /// the requesting agent's Agents-tab stage (`subagentId`) rather than on home.
     func presentAgentConnectionRequest(
         for entry: ServiceCatalogEntry,
+        subagentId: String,
         onResolved: @escaping (Bool) -> Void
     ) {
         // Already connected (e.g. a sibling request just linked it) — resolve now.
@@ -250,6 +307,7 @@ final class ServiceConnectionOfferCoordinator: ObservableObject {
             return
         }
         agentRequestResolution = onResolved
+        agentRequestSubagentId = subagentId
         // Task-oriented copy: this is "finish what you asked", not a generic nag.
         currentOffer = ServiceConnectionOffer(
             displayName: entry.displayName,
@@ -264,8 +322,8 @@ final class ServiceConnectionOfferCoordinator: ObservableObject {
     /// Whether the current offer is a blocking agent request (a task is paused on it)
     /// rather than a proactive "connect this?" nag. Drives the notch auto-open — only
     /// an agent request, which the user's task depends on, is allowed to force the
-    /// notch open. True exactly while an agent continuation is pending.
-    var isCurrentOfferAgentDriven: Bool { agentRequestResolution != nil }
+    /// notch open — and tells home to leave the offer to the Agents tab.
+    var isCurrentOfferAgentDriven: Bool { agentRequestSubagentId != nil }
 
     /// Hard-dismiss the current offer at ANY connect state — the surface's ✕. Unlike
     /// `dismissCurrentOffer` (idle-only "Not now"), this also aborts an in-flight
@@ -284,7 +342,7 @@ final class ServiceConnectionOfferCoordinator: ObservableObject {
             snoozedStore.recordSnoozed(offer.toolkitSlug)
         }
         connectState = .idle
-        currentOffer = nil
+        clearCurrentOffer()
     }
 
     /// Fires (and clears) the agent-request continuation, if the current offer is
@@ -293,6 +351,13 @@ final class ServiceConnectionOfferCoordinator: ObservableObject {
         guard let resolution = agentRequestResolution else { return }
         agentRequestResolution = nil
         resolution(didSucceed)
+    }
+
+    /// Take the offer off screen. Drops its presentation owner with it, so the next
+    /// offer decides its own surface (home vs. an agent's stage) from scratch.
+    private func clearCurrentOffer() {
+        currentOffer = nil
+        agentRequestSubagentId = nil
     }
 
     // MARK: - User responses to the offer
@@ -312,12 +377,12 @@ final class ServiceConnectionOfferCoordinator: ObservableObject {
     func dismissCurrentOffer() {
         guard let offer = currentOffer, connectState == .idle else { return }
         if agentRequestResolution != nil {
-            currentOffer = nil
+            clearCurrentOffer()
             resolveAgentRequestIfNeeded(false)
             return
         }
         snoozedStore.recordSnoozed(offer.toolkitSlug)
-        currentOffer = nil
+        clearCurrentOffer()
     }
 
     /// Incidental hide (click-outside) — no snooze, but the session don't-nag
@@ -329,7 +394,7 @@ final class ServiceConnectionOfferCoordinator: ObservableObject {
     func deferCurrentOffer() {
         guard connectState == .idle else { return }
         if agentRequestResolution != nil { return }
-        currentOffer = nil
+        clearCurrentOffer()
     }
 
     // MARK: - Connect outcome
@@ -358,7 +423,7 @@ final class ServiceConnectionOfferCoordinator: ObservableObject {
         let lingeringOffer = currentOffer
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self, self.currentOffer == lingeringOffer else { return }
-            self.currentOffer = nil
+            self.clearCurrentOffer()
             self.connectState = .idle
         }
     }

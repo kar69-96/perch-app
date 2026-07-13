@@ -69,6 +69,19 @@ final class BrowserSubagentManager: ObservableObject {
                 steps: ["Starting", "Connecting Gmail", "Working", "Finishing"],
                 state: .completing, foregroundApp: "com.apple.mail"
             ),
+            // A run that FINISHED holding a hard output: the state that keeps its card
+            // on the stage with an "Open Google Doc" button until the user opens it or
+            // closes the notch. Last, so the tab lands on it the way a real completion
+            // does.
+            .previewMock(
+                id: "sa_demo0009", task: "Write up the Q3 planning notes",
+                steps: ["Starting", "Working", "Created Google Doc"],
+                state: .done,
+                deliverable: (
+                    url: "https://docs.google.com/document/d/preview-mock/edit",
+                    label: "Google Doc"
+                )
+            ),
         ]
     }
     #endif

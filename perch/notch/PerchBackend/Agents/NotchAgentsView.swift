@@ -33,6 +33,29 @@ private enum AgentPage: Identifiable, Equatable {
     static func == (lhs: AgentPage, rhs: AgentPage) -> Bool { lhs.id == rhs.id }
 }
 
+// MARK: - Stage metrics
+
+/// Geometry every stage shares. The orbs cast a soft glow well past their own
+/// bounds, so the stage has to reserve room for it on both sides of the clip:
+/// `horizontalInset` keeps the orb far enough from the edge, `glowBleed` lets
+/// whatever still spills render instead of being cut square.
+private enum AgentStageMetrics {
+    /// The widest shadow radius any stage puts on an orb (the live stage's
+    /// breathing glow at its brightest). Everything else is sized from this.
+    static let maxGlowRadius: CGFloat = 18
+    /// The identity orb's diameter on a focus stage — the same on every page, so
+    /// the orb never resizes or jumps as the tab pages between them.
+    static let orbSize: CGFloat = 80
+    /// How much room the status caption under the orb gets to wrap into. Wider
+    /// than the orb on purpose; it overflows the column rather than widening it.
+    static let statusWidth: CGFloat = 108
+    static let horizontalInset: CGFloat = 8
+    static let glowBleed: CGFloat = 12
+    /// Every stage sits this far below the stage's centre line, so paging between
+    /// a live agent and the composer never lifts or drops the row it's swapping.
+    static let verticalOffset: CGFloat = 10
+}
+
 // MARK: - Task title summarization
 
 /// Turns the user's raw prompt into a short display title — the tab never
@@ -101,23 +124,35 @@ enum AgentTaskTitle {
 struct NotchAgentsView: View {
     @ObservedObject var subagentManager: BrowserSubagentManager
     @ObservedObject var historyStore: AgentRunHistoryStore
+    /// Owns the connect flow for a run blocked on `connect_app`. Observed here (not
+    /// just in the stage) so the tab can page to the agent that's asking.
+    @ObservedObject var connectionOfferCoordinator: ServiceConnectionOfferCoordinator
     @EnvironmentObject var companionManager: CompanionManager
 
     @State private var selectedPageID: String?
-    /// Which edge the incoming page slides in from (set from the direction of
-    /// the pager jump before the selection changes).
+    /// Which edges the stage slides in from / out to. Set before any change
+    /// that swaps the stage, so the motion always matches the control that
+    /// caused it: the pager jump's direction, or — for history — forward to
+    /// the right on open and back in from the left on close, mirroring the
+    /// button's chevron.
     @State private var insertionEdge: Edge = .trailing
+    @State private var removalEdge: Edge = .leading
     @State private var isHistoryOpen = false
 
     /// Live runs page; with nothing running the compose page IS the tab.
-    /// A `.needsInput` run is technically terminal but is waiting on the
-    /// user's reply, so it stays on stage until answered or pruned.
+    ///
+    /// Two kinds of terminal run still hold the stage, because both are still waiting
+    /// on the user: a `.needsInput` run wants an answer, and a `.done` run holding a
+    /// deliverable wants them to open it. `CompanionManager` prunes each once the user
+    /// has dealt with it; every other terminal run is gone before it can page here.
     private var pages: [AgentPage] {
-        let liveRuns = subagentManager.runs.filter {
-            !$0.isTerminal || $0.subagentState == .needsInput
+        let stageRuns = subagentManager.runs.filter { run in
+            !run.isTerminal
+                || run.subagentState == .needsInput
+                || run.isAwaitingDeliverableReview
         }
-        if liveRuns.isEmpty { return [.newAgent] }
-        return liveRuns.map(AgentPage.live) + [.newAgent]
+        if stageRuns.isEmpty { return [.newAgent] }
+        return stageRuns.map(AgentPage.live) + [.newAgent]
     }
 
     /// The page currently on stage: the explicit selection when it still
@@ -140,26 +175,61 @@ struct NotchAgentsView: View {
             ZStack {
                 if isHistoryOpen {
                     AgentHistoryListView(historyStore: historyStore)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .notchScrollRegion()
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 } else {
                     stage(for: currentPage)
                         .id(currentPage.id)
                         .transition(
                             .asymmetric(
                                 insertion: .move(edge: insertionEdge).combined(with: .opacity),
-                                removal: .move(edge: insertionEdge.opposite).combined(with: .opacity)
+                                removal: .move(edge: removalEdge).combined(with: .opacity)
                             )
                         )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
+            // The clip exists to contain the page-slide transitions — but a clip at
+            // the content bounds also guillotines anything soft that lives at the
+            // edge (the orbs' glows are wider than the padding they sit in). Bleed
+            // the clip rect outward by the widest glow a stage can throw: pages
+            // still slide in from beyond it, halos no longer meet a straight edge.
+            .clipShape(Rectangle().inset(by: -AgentStageMetrics.glowBleed))
+            // Two-finger swipe pages the stage the same way the dots do — the
+            // dots are a pager, and a pager on a Mac should answer the trackpad.
+            // Stood down over the history drawer, which scrolls its own content.
+            .horizontalSwipeGesture(isEnabled: !isHistoryOpen && pages.count > 1) { direction in
+                switch direction {
+                case .left: selectPage(offsetBy: 1, from: currentPage)
+                case .right: selectPage(offsetBy: -1, from: currentPage)
+                }
+            }
 
             bottomBar(currentPage: currentPage)
         }
         .padding(.horizontal, 4)
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // A run just hit a `connect_app` gate: bring ITS page on stage (leaving the
+        // history drawer if it's covering it), so the connect card the agent is
+        // blocked on is the thing the user is looking at. Landing on the tab isn't
+        // enough — the user may have paged to another agent.
+        .onChange(of: connectionOfferCoordinator.agentRequestSubagentId) { _, gatedRunID in
+            guard let gatedRunID,
+                  let gatedPage = pages.first(where: { $0.id == gatedRunID }) else { return }
+            withAnimation(.smooth(duration: 0.3)) { isHistoryOpen = false }
+            select(gatedPage, from: selectedPage)
+        }
+        // An agent just finished something the user can open. The notch has popped
+        // itself onto this tab — bring the FINISHED agent's page on stage (same reason
+        // as the connect gate above: landing on the tab isn't enough if the user had
+        // paged elsewhere), so the "Open" button is what they're looking at.
+        .onChange(of: companionManager.finishedRunAwaitingReview) { _, finishedRunID in
+            guard let finishedRunID,
+                  let finishedPage = pages.first(where: { $0.id == finishedRunID }) else { return }
+            withAnimation(.smooth(duration: 0.3)) { isHistoryOpen = false }
+            select(finishedPage, from: selectedPage)
+        }
     }
 
     // MARK: Stage
@@ -170,8 +240,10 @@ struct NotchAgentsView: View {
         case .live(let run):
             AgentLiveStageView(
                 run: run,
+                connectionOfferCoordinator: connectionOfferCoordinator,
                 onApprove: { approved in respond(to: run, approved: approved) },
                 onCancel: { cancel(run) },
+                onOpenDeliverable: { openDeliverable(of: run) },
                 onReply: { reply in companionManager.sendTypedMessage(reply) }
             )
         case .newAgent:
@@ -191,19 +263,21 @@ struct NotchAgentsView: View {
                 historyButton
             }
         }
-        .frame(height: 18)
+        // Tall enough to seat the history pill (which matches the header's
+        // 30pt settings button) without it bleeding into the stage above.
+        .frame(height: 30)
     }
 
     private var historyButton: some View {
         ExpandingPillButton(
-            icon: isHistoryOpen ? "chevron.down" : "clock.arrow.circlepath",
+            icon: isHistoryOpen ? "chevron.left" : "clock.arrow.circlepath",
             label: isHistoryOpen ? "Back" : "History",
-            iconSize: 11,
-            height: 22,
+            iconSize: 13,
+            height: 30,
             labelColor: isHistoryOpen ? .white : Color(white: 0.75),
             fill: Color.white.opacity(isHistoryOpen ? 0.14 : 0.07)
         ) {
-            withAnimation(.smooth(duration: 0.3)) { isHistoryOpen.toggle() }
+            toggleHistory()
         }
         .help(isHistoryOpen ? "Back to agents" : "Previous agents")
     }
@@ -243,10 +317,36 @@ struct NotchAgentsView: View {
         let allPages = pages
         let targetIndex = allPages.firstIndex(of: page) ?? 0
         let currentIndex = allPages.firstIndex(of: currentPage) ?? 0
-        insertionEdge = targetIndex > currentIndex ? .trailing : .leading
+        let edge: Edge = targetIndex > currentIndex ? .trailing : .leading
+        insertionEdge = edge
+        removalEdge = edge.opposite
         withAnimation(.smooth(duration: 0.35)) {
             selectedPageID = page.id
         }
+    }
+
+    /// Steps one page along the pager. Clamped at both ends rather than
+    /// wrapping — a swipe past the last page should feel like the end of the
+    /// stack, not teleport back to the first agent.
+    private func selectPage(offsetBy offset: Int, from currentPage: AgentPage) {
+        let allPages = pages
+        guard let currentIndex = allPages.firstIndex(of: currentPage) else { return }
+        let targetIndex = currentIndex + offset
+        guard allPages.indices.contains(targetIndex) else { return }
+        select(allPages[targetIndex], from: currentPage)
+    }
+
+    /// History is one step "forward" of the agent stage: opening pushes the
+    /// stage off to the left while history enters from the right; closing
+    /// walks it back, the stage returning from the left the way the back
+    /// chevron points.
+    private func toggleHistory() {
+        if isHistoryOpen {
+            insertionEdge = .leading
+        } else {
+            removalEdge = .leading
+        }
+        withAnimation(.smooth(duration: 0.3)) { isHistoryOpen.toggle() }
     }
 
     private func startAgent(_ task: String, previewSeed: String) {
@@ -267,6 +367,19 @@ struct NotchAgentsView: View {
 
     private func cancel(_ run: BrowserSubagentRun) {
         Task { await subagentManager.cancel(subagentId: run.id) }
+    }
+
+    /// Opens what the finished agent made. That also retires the run — the user has
+    /// seen their work, so the card's job is done and it belongs in history now (where
+    /// the same "Open" button lives on).
+    private func openDeliverable(of run: BrowserSubagentRun) {
+        // Page back to whatever remains BEFORE the run disappears from `pages`, so the
+        // stage slides to its neighbour instead of snapping.
+        insertionEdge = .leading
+        removalEdge = .trailing
+        withAnimation(.smooth(duration: 0.35)) {
+            companionManager.openDeliverable(for: run)
+        }
     }
 }
 
@@ -306,9 +419,16 @@ private struct AgentPagerDot: View {
 
 private struct AgentLiveStageView: View {
     @ObservedObject var run: BrowserSubagentRun
+    /// The connect engine. When THIS run's task is blocked on `connect_app`, its
+    /// offer renders in the middle of this stage — the agent that needs the app is
+    /// the one that asks for it — instead of on the notch home.
+    @ObservedObject var connectionOfferCoordinator: ServiceConnectionOfferCoordinator
     @ObservedObject private var titleService = AgentTitleService.shared
     let onApprove: (Bool) -> Void
     let onCancel: () -> Void
+    /// Opens the hard output this run produced. Only ever called for a finished run
+    /// holding a deliverable — the state whose card shows "Open" instead of "Cancel".
+    let onOpenDeliverable: () -> Void
     let onReply: (String) -> Void
 
     /// Drives the working orb's breathing glow (same candle-flame loop as the
@@ -317,18 +437,31 @@ private struct AgentLiveStageView: View {
 
     private var identityColor: Color { AgentGradientOrb.identityColor(for: run.gradientSeed) }
 
+    /// This run's connect card, or `nil` when it isn't the one asking.
+    private var connectionOffer: ServiceConnectionOffer? {
+        connectionOfferCoordinator.agentStageOffer(forSubagentId: run.id)
+    }
+
+    private var taskTitle: String { titleService.title(for: run.taskDescription) }
+
     var body: some View {
         HStack(spacing: 16) {
             orbColumn
-            copyColumn
+            middleBand
             Spacer(minLength: 8)
             if let latestFrame = run.latestFrame {
                 liveFrameThumbnail(latestFrame)
             }
             actionsColumn
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, AgentStageMetrics.horizontalInset)
         .frame(maxHeight: .infinity)
+        .offset(y: AgentStageMetrics.verticalOffset)
+        // The whole stage re-lays-out when the connect card takes the middle (the
+        // title slides under the orb), so animate on the offer's presence and on
+        // the connect lifecycle that morphs the card in place.
+        .animation(.smooth(duration: 0.34), value: connectionOffer)
+        .animation(.smooth(duration: 0.28), value: connectionOfferCoordinator.connectState)
         .onAppear {
             withAnimation(.easeInOut(duration: 2.5).repeatForever(autoreverses: true)) {
                 glowIsBright = true
@@ -338,39 +471,105 @@ private struct AgentLiveStageView: View {
 
     /// The orb with its status directly beneath it — the current step while
     /// working ("Working", "Opening window"), amber "waiting" while paused on
-    /// the user.
+    /// the user, and the task title while the connect card owns the middle band
+    /// (the title has to live somewhere, and under the orb it stays with its agent).
     private var orbColumn: some View {
-        let glowColor = run.needsUserConfirmation
-            ? DS.Colors.warning
-            : identityColor
         return VStack(spacing: 6) {
-            AgentGradientOrb(seed: run.gradientSeed, size: 80)
-                .shadow(
-                    color: glowColor.opacity(glowIsBright ? 0.5 : 0.25),
-                    radius: glowIsBright ? 18 : 11
-                )
+            AgentGradientOrb(seed: run.gradientSeed, size: AgentStageMetrics.orbSize)
+                .shadow(color: orbGlowColor.opacity(orbGlowOpacity), radius: orbGlowRadius)
             statusUnderOrb
+                .frame(width: AgentStageMetrics.statusWidth)
         }
+        // The status label is wider than the orb so it has room to wrap — but it
+        // must not be what decides where the orb sits. Pin the column to the orb's
+        // own width and let the label spill symmetrically past it, so the orb lands
+        // at the same x on every stage instead of being nudged right by its caption.
+        .frame(width: AgentStageMetrics.orbSize)
+    }
+
+    /// Status is what the glow says (amber = needs you); identity is what the orb
+    /// itself says. A working agent breathes, a finished one settles — a card that
+    /// keeps pulsing after the work is done reads as still running.
+    private var orbGlowColor: Color {
+        run.needsUserConfirmation ? DS.Colors.warning : identityColor
+    }
+
+    private var orbGlowOpacity: Double {
+        if run.isAwaitingDeliverableReview { return 0.45 }
+        return glowIsBright ? 0.5 : 0.25
+    }
+
+    private var orbGlowRadius: CGFloat {
+        if run.isAwaitingDeliverableReview { return AgentStageMetrics.maxGlowRadius * 0.8 }
+        return glowIsBright
+            ? AgentStageMetrics.maxGlowRadius
+            : AgentStageMetrics.maxGlowRadius * 0.6
     }
 
     @ViewBuilder
     private var statusUnderOrb: some View {
-        if run.needsUserConfirmation {
+        if connectionOffer != nil {
+            Text(taskTitle)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color(white: 0.92))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+                .help(run.taskDescription)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+        } else if run.needsUserConfirmation {
             Text("waiting")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(DS.Colors.warningText)
+        } else if run.isAwaitingDeliverableReview {
+            // The run's last step already says what it made ("Created Google Doc") —
+            // green it and check it so the stage reads as finished at a glance, rather
+            // than as one more grey step in a run that's still going.
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 9, weight: .bold))
+                Text(run.steps.last?.label ?? "Done")
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(DS.Colors.success)
         } else {
             Text(run.steps.last?.label ?? run.subagentState.displayName)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(Color(white: 0.55))
                 .lineLimit(1)
-                .frame(width: 96)
+        }
+    }
+
+    /// The stage's middle section: normally the task title (+ any inline ask), and
+    /// the connect card while this run's task is blocked on an app it needs.
+    @ViewBuilder
+    private var middleBand: some View {
+        if let connectionOffer {
+            // The card is the stage's subject while it's up — center it in the band
+            // the orb and the actions cluster leave, rather than letting it hang off
+            // the orb like the (left-aligned) title it replaced.
+            AgentConnectCardView(
+                offer: connectionOffer,
+                connectState: connectionOfferCoordinator.connectState,
+                identityColor: identityColor,
+                onConnect: { connectionOfferCoordinator.acceptCurrentOffer() },
+                onDecline: { connectionOfferCoordinator.dismissCurrentOffer() }
+            )
+            .frame(maxWidth: .infinity, alignment: .center)
+            .transition(
+                .opacity.combined(with: .move(edge: .bottom))
+                    .combined(with: .scale(scale: 0.94))
+            )
+        } else {
+            copyColumn
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
         }
     }
 
     private var copyColumn: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(titleService.title(for: run.taskDescription))
+            Text(taskTitle)
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -433,6 +632,12 @@ private struct AgentLiveStageView: View {
                     action: { onApprove(false) }
                 )
             }
+        } else if run.isAwaitingDeliverableReview {
+            // The run is over and it MADE something. There is nothing left to cancel,
+            // so the ✕ gives way to the only action that matters: see the work. Filled
+            // in the agent's own identity color — this is that agent handing its
+            // deliverable over, and the button is the last thing it does.
+            openDeliverableButton
         } else {
             // One horizontal cluster: the button anchors it, the runtime reads
             // as its quiet metadata rather than a floating headline.
@@ -448,6 +653,19 @@ private struct AgentLiveStageView: View {
         }
     }
 
+    /// Just "Open" — the status under the orb already names what was made ("Created
+    /// Google Doc"), so naming it again on the button is redundant.
+    private var openDeliverableButton: some View {
+        AgentPillButton(
+            label: "Open",
+            textColor: NotchAccentColor.labelColor(on: identityColor),
+            fill: AnyShapeStyle(identityColor),
+            action: onOpenDeliverable
+        )
+        .help(run.finalUrl?.absoluteString ?? "Open what this agent made")
+        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+    }
+
     static func runtimeString(_ elapsed: TimeInterval) -> String {
         let totalSeconds = max(0, Int(elapsed))
         let hours = totalSeconds / 3600
@@ -456,6 +674,108 @@ private struct AgentLiveStageView: View {
         if hours > 0 { return String(format: "%dh %02dm", hours, minutes) }
         if minutes > 0 { return String(format: "%dm %02ds", minutes, seconds) }
         return "\(seconds)s"
+    }
+}
+
+// MARK: - Connect card (an agent's `connect_app` gate)
+
+/// The connect card for a run blocked on an app it needs — it takes over the middle
+/// band of that agent's stage (the task title moves under the orb) so the ask lands
+/// on the agent that raised it, never on a disconnected home-page popup.
+///
+/// The sidecar is BLOCKED on this: "Connect" runs the OAuth flow (the coordinator's
+/// connector opens it in the user's browser and polls), "Not now" declines and the
+/// task is abandoned. Once the connect resolves, the card morphs in place through
+/// Connecting… → Connected ✓ and the coordinator clears it after a short linger.
+private struct AgentConnectCardView: View {
+    let offer: ServiceConnectionOffer
+    let connectState: ServiceConnectState
+    /// The asking agent's identity color — the card is that agent's chrome.
+    let identityColor: Color
+    let onConnect: () -> Void
+    let onDecline: () -> Void
+
+    /// Drives the connecting glyph's pulse — the one moving part while the user is
+    /// away in their browser finishing the OAuth.
+    @State private var pulseIsBright = false
+
+    private var isIdle: Bool { connectState == .idle }
+
+    var body: some View {
+        VStack(alignment: .center, spacing: 6) {
+            HStack(spacing: 7) {
+                statusGlyph
+                Text(offer.headline(for: connectState))
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .contentTransition(.opacity)
+            }
+
+            Text(offer.detail(for: connectState))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Color(white: 0.68))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .contentTransition(.opacity)
+
+            // Buttons only while the ask is live; once the connect is running the
+            // coordinator drives the outcome and the card morphs in place.
+            if isIdle {
+                HStack(spacing: 7) {
+                    AgentPillButton(
+                        label: "Connect",
+                        textColor: NotchAccentColor.labelColor(on: identityColor),
+                        fill: AnyShapeStyle(identityColor),
+                        action: onConnect
+                    )
+                    AgentPillButton(
+                        label: "Not now",
+                        textColor: .white,
+                        fill: AnyShapeStyle(Color.white.opacity(0.14)),
+                        action: onDecline
+                    )
+                }
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .frame(maxWidth: 280)
+    }
+
+    /// One glyph carrying the connect lifecycle: an amber dot that breathes while the
+    /// user is finishing the sign-in, resolving into a checkmark or a warning.
+    @ViewBuilder
+    private var statusGlyph: some View {
+        switch connectState {
+        case .idle:
+            Image(systemName: "link")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(identityColor)
+        case .connecting:
+            Circle()
+                .fill(identityColor)
+                .frame(width: 8, height: 8)
+                .scaleEffect(pulseIsBright ? 1.0 : 0.7)
+                .opacity(pulseIsBright ? 1.0 : 0.45)
+                .shadow(color: identityColor.opacity(pulseIsBright ? 0.8 : 0.2), radius: 5)
+                .onAppear {
+                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                        pulseIsBright = true
+                    }
+                }
+                .onDisappear { pulseIsBright = false }
+        case .connected:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(DS.Colors.success)
+                .transition(.scale(scale: 0.5).combined(with: .opacity))
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(DS.Colors.destructiveText)
+                .transition(.scale(scale: 0.5).combined(with: .opacity))
+        }
     }
 }
 
@@ -535,13 +855,17 @@ private struct AgentHistoryRow: View {
                 }
             }
             Spacer(minLength: 8)
+            // A past run's hard output stays one click away for as long as the run is
+            // in history — the same "Open" it offered on the stage, so a user who
+            // closed the notch before opening it hasn't lost it.
             if let urlString = record.finalUrlString, let url = URL(string: urlString) {
                 Button {
                     NSWorkspace.shared.open(url)
                 } label: {
                     HStack(spacing: 4) {
-                        Text(record.deliverableLabel ?? "Open")
+                        Text("Open")
                             .font(.system(size: 10, weight: .semibold))
+                            .fixedSize()
                         Image(systemName: "arrow.up.right")
                             .font(.system(size: 7, weight: .bold))
                     }
@@ -549,6 +873,8 @@ private struct AgentHistoryRow: View {
                 }
                 .buttonStyle(.plain)
                 .agentPointingHandCursor()
+                .help(record.deliverableLabel.map { "Open the \($0) this agent made" }
+                    ?? "Open what this agent made")
             }
             Button(action: onDelete) {
                 Image(systemName: "xmark")
@@ -592,15 +918,18 @@ private struct AgentComposeStageView: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            AgentGradientOrb(seed: previewSeed, size: 80)
+            AgentGradientOrb(seed: previewSeed, size: AgentStageMetrics.orbSize)
                 .shadow(
                     color: AgentGradientOrb.identityColor(for: previewSeed).opacity(0.3),
                     radius: 14
                 )
             composeField
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, AgentStageMetrics.horizontalInset)
         .frame(maxHeight: .infinity)
+        // Sits below the stage's centre line — the row reads as anchored to the
+        // composer rather than floating mid-tab.
+        .offset(y: AgentStageMetrics.verticalOffset)
         .onAppear {
             previewSeed = UUID().uuidString
             // The notch window normally refuses key focus; ask the app to grant
@@ -789,7 +1118,9 @@ private struct ExpandingPillButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) {
+            // `.smooth` — a spring with zero bounce: the pill settles at its
+            // open width instead of overshooting and wobbling back.
+            withAnimation(.smooth(duration: 0.22)) {
                 isHovered = hovering
             }
         }

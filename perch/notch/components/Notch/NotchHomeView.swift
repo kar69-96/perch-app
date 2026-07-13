@@ -504,8 +504,11 @@ struct NotchHomeView: View {
     @ObservedObject var serviceConnectionOfferCoordinator: ServiceConnectionOfferCoordinator
     let albumArtNamespace: Namespace.ID
 
+    /// Only PROACTIVE "connect this?" nags render here. An agent-driven request
+    /// renders on the asking agent's stage in the Agents tab, so the user can see
+    /// which agent is blocked and on what.
     private var currentConnectionOffer: ServiceConnectionOffer? {
-        serviceConnectionOfferCoordinator.currentOffer
+        serviceConnectionOfferCoordinator.homeSurfaceOffer
     }
 
     private var isNotchAlertVisible: Bool {
@@ -529,15 +532,6 @@ struct NotchHomeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // simplified: use a straightforward opacity transition
         .transition(.opacity)
-        // Auto-open the notch when a running task needs a connection, so the connect
-        // card is visible immediately instead of collapsed in the closed notch. Only
-        // for agent-driven requests (a blocking gate the user's task depends on) — a
-        // proactive "connect this?" nag must never force the notch open.
-        .onChange(of: currentConnectionOffer) { _, newOffer in
-            if newOffer != nil, serviceConnectionOfferCoordinator.isCurrentOfferAgentDriven {
-                vm.open()
-            }
-        }
     }
 
     private var shouldShowCamera: Bool {
@@ -571,9 +565,7 @@ struct NotchHomeView: View {
             if Defaults[.showCalendar] {
                 CalendarView(notchAlertCoordinator: companionManager.notchAlertCoordinator)
                     .frame(width: calendarColumnWidth)
-                    .onHover { isHovering in
-                        vm.isHoveringCalendar = isHovering
-                    }
+                    .notchScrollRegion()
                     .environmentObject(vm)
                     .environment(\.notchCalendarDisplayMode, isNotchCenterSurfaceVisible ? .notificationCompact : .expanded)
                     .transition(.opacity)
@@ -1027,11 +1019,14 @@ struct CustomSlider: View {
 
 // MARK: - Connect Offer Surface
 
-/// Agent-driven "Connect [Service] to Perch?" prompt for the open-notch home row.
-/// A running background task paused at a connection gate needs a Composio/native app
-/// connected to proceed; this surface lets the user connect it (Yes) or decline (Not
-/// now → the task falls back to driving the site itself). Modeled on
-/// NotchAlertContentView so it matches the existing open-notch surface styling.
+/// The proactive "Connect [Service] to Perch?" prompt for the open-notch home row —
+/// the nag raised when the user dwells on a service Perch could act on. The user can
+/// connect it (Yes) or decline (Not now). Modeled on NotchAlertContentView so it
+/// matches the existing open-notch surface styling.
+///
+/// A connect an AGENT needs (`connect_app`) does NOT render here — it renders on that
+/// agent's stage in the Agents tab (`AgentConnectCardView`), so the user sees which
+/// agent is blocked and on what.
 ///
 /// Minimal by design: the idle (offer) state shows the two buttons; while the connect
 /// runs we show a plain status line (no shimmer/dots) and the surface auto-hides when
@@ -1065,6 +1060,7 @@ struct NotchConnectionOfferContentView: View {
                 .minimumScaleFactor(0.72)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity)
+                .textSelection(.enabled)
 
             Text(subheaderText)
                 .font(.system(size: 13, weight: .medium))
@@ -1073,6 +1069,7 @@ struct NotchConnectionOfferContentView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity)
+                .textSelection(.enabled)
 
             // Buttons only while the offer is live; once connecting/connected/failed
             // the coordinator drives the outcome and clears the surface.
@@ -1130,33 +1127,9 @@ struct NotchConnectionOfferContentView: View {
         }
     }
 
-    private var headerText: String {
-        switch connectState {
-        case .idle:
-            return "Connect \(offer.displayName) to Perch?"
-        case .connecting:
-            return "Connecting \(offer.displayName)…"
-        case .connected:
-            return "\(offer.displayName) connected"
-        case .failed:
-            return "Couldn't connect \(offer.displayName)"
-        }
-    }
+    private var headerText: String { offer.headline(for: connectState) }
 
-    private var subheaderText: String {
-        switch connectState {
-        case .idle:
-            return offer.capabilityHint ?? "so Perch can finish your task"
-        case .connecting:
-            return offer.kind == .composio
-                ? "Finish signing in — I opened it in your browser."
-                : "Turning it on…"
-        case .connected:
-            return "All set — Perch can use it now."
-        case .failed:
-            return "No changes made — I'll handle it in the browser instead."
-        }
-    }
+    private var subheaderText: String { offer.detail(for: connectState) }
 }
 
 /// The center-band card for a background agent's confirmation gate — the sidecar
@@ -1199,6 +1172,7 @@ struct NotchAgentConfirmationContentView: View {
                 .minimumScaleFactor(0.85)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity)
+                .textSelection(.enabled)
 
             HStack(spacing: 8) {
                 Button(action: onDeny) {

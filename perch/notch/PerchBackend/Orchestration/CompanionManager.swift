@@ -397,6 +397,13 @@ final class CompanionManager: ObservableObject {
     /// working indicator.
     @Published private(set) var isBrowserSubagentWorking = false
 
+    /// The id of a run that just finished holding a deliverable the user hasn't opened
+    /// yet. Set the moment the run completes (which also pops the notch open on the
+    /// Agents tab) so the tab can bring THAT agent's page on stage — landing on the tab
+    /// isn't enough when the user had paged to another agent. Cleared when the run is
+    /// retired to history.
+    @Published private(set) var finishedRunAwaitingReview: String?
+
     /// The run document for the turn currently being processed. Every input,
     /// plan, action, and spoken line for this turn is appended here. (Each background
     /// agent carries its own originating run document on its `BrowserSubagentRun`, so
@@ -1026,10 +1033,14 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// A run paused at a connection gate: show the connect popup for each needed
+    /// A run paused at a connection gate: show the connect card for each needed
     /// toolkit in turn, then tell the sidecar we're done. The sidecar re-queries the
     /// live connected set, so a toolkit the user declined simply stays unconnected
     /// and that step falls back to the web lane — no per-toolkit reporting needed.
+    ///
+    /// The card renders on the ASKING AGENT's stage in the Agents tab, so the user
+    /// sees which agent is blocked and on what — hence the attention post names that
+    /// tab as the destination.
     private func handleBrowserSubagentConnectionRequest(
         run: BrowserSubagentRun, toolkitSlugs: [String]
     ) {
@@ -1038,14 +1049,16 @@ final class CompanionManager: ObservableObject {
         // The connect card renders only inside the OPEN notch — get the user's
         // attention the same way a confirmation ask does, or the run blocks
         // invisibly at the connection gate until the user happens to open it.
-        NotificationCenter.default.post(name: .perchAgentAttentionRequired, object: nil)
+        NotificationCenter.default.post(
+            name: .perchAgentAttentionRequired, object: NotchViews.agents
+        )
         Task { @MainActor [weak self] in
             guard let self else { return }
             for toolkitSlug in toolkitSlugs {
                 let entry = catalog.composioEntry(forToolkitSlug: toolkitSlug)
                 await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                     self.serviceConnectionOfferCoordinator.presentAgentConnectionRequest(
-                        for: entry
+                        for: entry, subagentId: subagentId
                     ) { _ in
                         continuation.resume()
                     }
@@ -1068,11 +1081,6 @@ final class CompanionManager: ObservableObject {
 
         // Only a successful run speaks a wrap-up and is recorded in history.
         if newState == .done {
-            // Surface the result the user can actually see: the browser sidecar runs an
-            // isolated/headless Chromium, so without this the finished page never
-            // appears on screen and the task reads as "nothing happened". Open the
-            // deliverable in the user's real Chrome window.
-            openDeliverableInBrowserIfAvailable(for: finishedOrWorkingRun)
             announceBackgroundTaskCompletion(for: finishedOrWorkingRun)
         } else if newState == .error {
             // A failed task must read as CLOSED in conversation history too, or
@@ -1102,7 +1110,69 @@ final class CompanionManager: ObservableObject {
             clearAgentConfirmation()
             promoteNextPendingAgentConfirmation()
         }
+
+        // A run that produced a hard output (a doc, a page) is NOT done with the user:
+        // it stays on the Agents stage holding an "Open" button until they open it or
+        // close the notch — `retireFinishedRun` prunes it and files it in history then.
+        // Everything else (a spoken answer, an error) is finished the moment it ends.
+        guard !finishedOrWorkingRun.isAwaitingDeliverableReview else { return }
         browserSubagentManager.discardRun(finishedSubagentId)
+    }
+
+    // MARK: - Finished runs holding a deliverable
+
+    /// Opens the hard output a finished run produced — the document, page, or file it
+    /// made — in whatever app owns it, then retires the run to history. This is the
+    /// ONLY thing that puts a deliverable on the user's screen: a finished agent never
+    /// takes over the desktop on its own, it waits behind the card's "Open" button.
+    func openDeliverable(for run: BrowserSubagentRun) {
+        guard let deliverableUrl = run.finalUrl else { return }
+        PerchRunLog.append(
+            run.runDocument, .action,
+            "user opened deliverable: \(deliverableUrl.absoluteString)"
+        )
+        NSWorkspace.shared.open(deliverableUrl)
+        retireFinishedRun(run.id)
+    }
+
+    /// Files one finished run in history and drops it from the live registry. Safe to
+    /// call twice (the second call finds no run and no-ops), because both the Open
+    /// button and the notch closing can retire the same run.
+    ///
+    /// Only ever retires a run that is actually finished and holding a deliverable —
+    /// a still-working run must never be filed away as succeeded work.
+    func retireFinishedRun(_ subagentId: String) {
+        guard let run = browserSubagentManager.runs.first(where: { $0.id == subagentId }),
+              run.isAwaitingDeliverableReview
+        else { return }
+
+        recordFinishedRunInHistory(run)
+        if finishedRunAwaitingReview == subagentId {
+            finishedRunAwaitingReview = nil
+        }
+        browserSubagentManager.discardRun(subagentId)
+    }
+
+    /// Retires every finished run still holding an unopened deliverable — the notch
+    /// closing IS the user dismissing the auto-popped card, whether or not they opened
+    /// the thing. The work still lands in history, where its "Open" button lives on.
+    func retireFinishedRunsAwaitingReview() {
+        for run in browserSubagentManager.runs where run.isAwaitingDeliverableReview {
+            retireFinishedRun(run.id)
+        }
+    }
+
+    /// Appends one successful run to the Agents-tab history drawer.
+    private func recordFinishedRunInHistory(_ run: BrowserSubagentRun) {
+        agentRunHistoryStore.recordRun(
+            taskDescription: run.taskDescription,
+            resultSummary: backgroundTaskCompletionMessage(for: run),
+            finalUrl: run.finalUrl,
+            didSucceed: true,
+            deliverableLabel: run.deliverableLabel,
+            gradientSeed: run.gradientSeed,
+            shortTitle: AgentTitleService.shared.cachedTitle(for: run.taskDescription)
+        )
     }
 
     private func bindVoiceStateObservation() {
@@ -2205,16 +2275,18 @@ final class CompanionManager: ObservableObject {
         let completionMessage = backgroundTaskCompletionMessage(for: finishedRun)
         PerchRunLog.append(finishedRun.runDocument, .action, "background task completed: \(completionMessage)")
 
-        // Remember this run so the notch panel's Agents tab can show it.
-        agentRunHistoryStore.recordRun(
-            taskDescription: finishedRun.taskDescription,
-            resultSummary: completionMessage,
-            finalUrl: finishedRun.finalUrl,
-            didSucceed: true,
-            deliverableLabel: finishedRun.deliverableLabel,
-            gradientSeed: finishedRun.gradientSeed,
-            shortTitle: AgentTitleService.shared.cachedTitle(for: finishedRun.taskDescription)
-        )
+        if finishedRun.isAwaitingDeliverableReview {
+            // The run made something the user can open. Don't file it away yet — pop
+            // the notch onto the Agents tab so the finished agent is sitting there with
+            // its "Open" button. It moves to history once they open it or close the
+            // notch (`retireFinishedRun`).
+            presentFinishedRunForReview(finishedRun)
+        } else {
+            // Nothing to open (a spoken answer, a read) — the run is finished the
+            // moment it ends, so file it in history right away.
+            recordFinishedRunInHistory(finishedRun)
+        }
+
         // Close the task in CONVERSATION history too — without this the model
         // only ever sees "on it!" and treats the old task as live forever, which
         // is how an elliptical follow-up got bound to a long-finished task.
@@ -2225,6 +2297,17 @@ final class CompanionManager: ObservableObject {
         )
 
         presentAndSpeakCompanionLine(completionMessage, runDocument: finishedRun.runDocument)
+    }
+
+    /// Brings a just-finished run's deliverable card to the user: opens the notch onto
+    /// the Agents tab and marks the run so the tab pages to it. Reuses the same
+    /// attention notification a `connect_app` gate raises — a finished deliverable is
+    /// the same shape of ask ("this needs you"), just a pleasant one.
+    private func presentFinishedRunForReview(_ finishedRun: BrowserSubagentRun) {
+        finishedRunAwaitingReview = finishedRun.id
+        NotificationCenter.default.post(
+            name: .perchAgentAttentionRequired, object: NotchViews.agents
+        )
     }
 
     /// The run ended by asking the user a free-form question (the sidecar's ask_user).
@@ -2299,31 +2382,6 @@ final class CompanionManager: ObservableObject {
                     self.voiceState = .idle
                 }
             }
-        }
-    }
-
-    /// Opens a finished browser run's deliverable in the user's real Chrome window so
-    /// the result is actually visible (the sidecar itself runs an isolated headless
-    /// browser). Prefers Google Chrome explicitly — the user asked to "open Chrome" —
-    /// and falls back to the default browser when Chrome isn't installed. No-ops for a
-    /// run with no `finalUrl` (a pure app-api/system task that opened nothing).
-    private func openDeliverableInBrowserIfAvailable(for finishedRun: BrowserSubagentRun) {
-        guard let finalUrl = finishedRun.finalUrl else { return }
-        PerchRunLog.append(
-            finishedRun.runDocument, .action,
-            "opening deliverable in browser: \(finalUrl.absoluteString)"
-        )
-        let workspace = NSWorkspace.shared
-        if let chromeURL = workspace.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
-            workspace.open(
-                [finalUrl],
-                withApplicationAt: chromeURL,
-                configuration: NSWorkspace.OpenConfiguration(),
-                completionHandler: nil
-            )
-        } else {
-            // Chrome isn't installed — open in whatever the default browser is.
-            workspace.open(finalUrl)
         }
     }
 

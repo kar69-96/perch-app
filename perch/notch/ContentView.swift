@@ -257,6 +257,11 @@ struct ContentView: View {
                         // staged context intact) if the "+" button opened the tray.
                         if newState == .closed {
                             textInput.restoreComposerAfterTray()
+                            // Closing the notch IS the user dismissing an agent's
+                            // finished-work card. Retire it to history (where its
+                            // "Open" button lives on) rather than leaving a stale
+                            // completed agent on the stage forever.
+                            companionManager.retireFinishedRunsAwaitingReview()
                         }
                     }
                     // The composer's "+" button opens the tray (Shelf) as a context
@@ -269,19 +274,22 @@ struct ContentView: View {
                         }
                     }
                     // A background agent needs an answer (confirmation gate /
-                    // connect-integration request): auto-open the closed notch on the
-                    // home view, where the card renders — an unseen confirmation is
-                    // auto-denied by the sidecar after ~120s. Skip while the composer
-                    // is active (mirrors doOpen's guard) or a system Focus is on; the
-                    // card still shows whenever the user opens the notch themselves.
+                    // connect-integration request): land on the page the ask renders
+                    // on — home for a confirmation, the Agents tab for a connect
+                    // request (it renders on the asking agent's stage) — and open the
+                    // notch if it's closed. An unseen confirmation is auto-denied by
+                    // the sidecar after ~120s. Skip while the composer is active
+                    // (mirrors doOpen's guard) or a system Focus is on; the card still
+                    // shows whenever the user opens the notch themselves.
                     .onReceive(
                         NotificationCenter.default.publisher(for: .perchAgentAttentionRequired)
-                    ) { _ in
-                        guard vm.notchState == .closed,
-                              !textInput.isActive,
+                    ) { notification in
+                        guard !textInput.isActive,
                               !companionManager.systemFocusStatusMonitor.isFocusActive
                         else { return }
-                        coordinator.currentView = .home
+                        // The poster names its page; older posts (no object) mean home.
+                        coordinator.currentView = notification.object as? NotchViews ?? .home
+                        guard vm.notchState == .closed else { return }
                         withAnimation(animationSpring) {
                             vm.open()
                         }
@@ -553,7 +561,8 @@ struct ContentView: View {
                     case .agents:
                         NotchAgentsView(
                             subagentManager: companionManager.browserSubagentManager,
-                            historyStore: companionManager.agentRunHistoryStore
+                            historyStore: companionManager.agentRunHistoryStore,
+                            connectionOfferCoordinator: companionManager.serviceConnectionOfferCoordinator
                         )
                     case .shelf:
                         ShelfView()
@@ -783,6 +792,11 @@ struct ContentView: View {
         // still opens the notch (below), so this only repurposes the otherwise-unused
         // open-state down swipe.
         if vm.notchState == .open {
+            // Over content that scrolls itself (calendar, agent history), the swipe
+            // belongs to that content — scrolling a list must not fling open the
+            // Dashboard, just as scrolling up must not close the notch.
+            guard !vm.isHoveringScrollableContent else { return }
+
             // Launching the Dashboard demands a much longer, deliberate downward pull
             // than opening the notch — it must read as intentional, never accidental —
             // and releases with a firm haptic click once the swipe clears the higher
@@ -824,7 +838,7 @@ struct ContentView: View {
     }
 
     private func handleUpGesture(translation: CGFloat, phase: NSEvent.Phase) {
-        guard vm.notchState == .open && !vm.isHoveringCalendar else { return }
+        guard vm.notchState == .open && !vm.isHoveringScrollableContent else { return }
 
         withAnimation(animationSpring) {
             gestureProgress = (translation / Defaults[.gestureSensitivity]) * -20

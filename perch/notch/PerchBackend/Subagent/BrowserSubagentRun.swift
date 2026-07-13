@@ -142,10 +142,27 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
         }
     }
 
-    /// True while this run is paused waiting for the user to approve a gated action
-    /// (the "needs you" state). Drives the amber treatment in the notch's agent UI.
+    /// True while this run is paused waiting on the user — to approve a gated action,
+    /// or to connect an app the task needs (`connect_app`). Both are the "needs you"
+    /// state: the sidecar is blocked until the user answers. Drives the amber
+    /// treatment in the notch's agent UI (orb glow, pager dot, page auto-select).
     var needsUserConfirmation: Bool {
-        pendingConfirmation != nil
+        pendingConfirmation != nil || pendingConnectionRequest != nil
+    }
+
+    /// True when this run produced a HARD OUTPUT the user can open — a document, a
+    /// page, a file (the sidecar only sets `finalUrl` for a create/write that returned
+    /// an artifact URL, never for a read). This is what earns a finished run a
+    /// lingering "Open" card on the Agents stage instead of going straight to history:
+    /// a run whose only output was a spoken sentence has nothing to open.
+    var producedDeliverable: Bool {
+        finalUrl != nil
+    }
+
+    /// A finished run still holding an unopened deliverable — the state the Agents tab
+    /// keeps on stage (with an Open button) until the user opens it or closes the notch.
+    var isAwaitingDeliverableReview: Bool {
+        subagentState == .done && producedDeliverable
     }
 
     /// The bundle identifier of the app this run is acting in, for the notch's
@@ -276,12 +293,17 @@ extension BrowserSubagentRun {
         task: String,
         steps stepLabels: [String],
         state: BrowserSubagentState,
-        foregroundApp: String? = nil
+        foregroundApp: String? = nil,
+        deliverable: (url: String, label: String)? = nil
     ) -> BrowserSubagentRun {
         let run = BrowserSubagentRun(id: id, taskDescription: task, runDocument: nil)
         run.steps = stepLabels.map { AgentStep(label: $0) }
         run.subagentState = state
         run.foregroundedAppBundleIdentifier = foregroundApp
+        if let deliverable {
+            run.finalUrl = URL(string: deliverable.url)
+            run.deliverableLabel = deliverable.label
+        }
         return run
     }
 }

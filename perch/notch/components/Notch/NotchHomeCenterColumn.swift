@@ -13,11 +13,13 @@ struct NotchHomeCenterColumn: View {
     @ObservedObject var notchAlertCoordinator: NotchAlertCoordinator
     @ObservedObject var serviceConnectionOfferCoordinator: ServiceConnectionOfferCoordinator
 
-    /// Either open-notch surface (alert or agent-driven connect prompt) renders in
+    /// Either open-notch surface (alert or proactive connect prompt) renders in
     /// NotchHomeView's overlay; the center column yields to whichever is present.
+    /// An agent-driven connect request is NOT one of them — it renders on the asking
+    /// agent's Agents-tab stage, so home keeps its music controls.
     private var isOverlaySurfaceVisible: Bool {
         notchAlertCoordinator.currentAlert != nil
-            || serviceConnectionOfferCoordinator.currentOffer != nil
+            || serviceConnectionOfferCoordinator.homeSurfaceOffer != nil
     }
 
     var body: some View {

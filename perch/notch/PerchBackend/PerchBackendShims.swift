@@ -66,5 +66,9 @@ extension Notification.Name {
     /// gate or a connect-integration request). The front-end auto-opens the
     /// closed notch so the card is actually seen — the sidecar auto-denies a
     /// confirmation after ~120s, so an invisible ask is a denied ask.
+    ///
+    /// `object` is the `NotchViews` page the ask renders on, so the notch lands on
+    /// the page that can actually answer it (a connect request → `.agents`, where
+    /// it renders on the asking agent's stage). Defaults to `.home` when omitted.
     static let perchAgentAttentionRequired = Notification.Name("perchAgentAttentionRequired")
 }

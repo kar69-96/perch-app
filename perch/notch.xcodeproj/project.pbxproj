@@ -132,6 +132,7 @@
 		AAF1C0022F00000100NOTCH02 /* NotchAlertContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAF1C0122F00000100NOTCH02 /* NotchAlertContentView.swift */; };
 		AAF1C0032F00000100NOTCH03 /* DailyBriefButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAF1C0132F00000100NOTCH03 /* DailyBriefButton.swift */; };
 		AAF1C0042F00000100NOTCH04 /* NotchAccentColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAF1C0142F00000100NOTCH04 /* NotchAccentColor.swift */; };
+		AAF1C0052F00000100NOTCH05 /* NotchScrollRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAF1C0152F00000100NOTCH05 /* NotchScrollRegion.swift */; };
 		B10348D92C74E56000475897 /* ConditionalModifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10348D82C74E56000475897 /* ConditionalModifier.swift */; };
 		B10F84A32C6C9596009F3026 /* TestView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10F84A22C6C9596009F3026 /* TestView.swift */; };
 		B141C2412CA5F53F00AC8CC8 /* SparkleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B141C2402CA5F53E00AC8CC8 /* SparkleView.swift */; };
@@ -161,6 +162,7 @@
 		B1F0A0022E60000100000001 /* BrightnessManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1F0A0012E60000100000001 /* BrightnessManager.swift */; };
 		B1F747F92EC7E94000F841DB /* LottieView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1F747F82EC7E94000F841DB /* LottieView.swift */; };
 		B1FEB4992C7686630066EBBC /* PanGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1FEB4982C7686630066EBBC /* PanGesture.swift */; };
+		HS0002HS0002HS0002HS0002 /* HorizontalSwipeGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = HS0001HS0001HS0001HS0001 /* HorizontalSwipeGesture.swift */; };
 		F38DE6482D8243E7008B5C6D /* BatteryActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F38DE6472D8243E2008B5C6D /* BatteryActivityManager.swift */; };
 /* End PBXBuildFile section */
 
@@ -320,6 +322,7 @@
 		AAF1C0122F00000100NOTCH02 /* NotchAlertContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchAlertContentView.swift; sourceTree = "<group>"; };
 		AAF1C0132F00000100NOTCH03 /* DailyBriefButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyBriefButton.swift; sourceTree = "<group>"; };
 		AAF1C0142F00000100NOTCH04 /* NotchAccentColor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchAccentColor.swift; sourceTree = "<group>"; };
+		AAF1C0152F00000100NOTCH05 /* NotchScrollRegion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchScrollRegion.swift; sourceTree = "<group>"; };
 		B10348D82C74E56000475897 /* ConditionalModifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConditionalModifier.swift; sourceTree = "<group>"; };
 		B10F84A22C6C9596009F3026 /* TestView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestView.swift; sourceTree = "<group>"; };
 		B141C2402CA5F53E00AC8CC8 /* SparkleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SparkleView.swift; sourceTree = "<group>"; };
@@ -344,6 +347,7 @@
 		B1F0A0012E60000100000001 /* BrightnessManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrightnessManager.swift; sourceTree = "<group>"; };
 		B1F747F82EC7E94000F841DB /* LottieView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LottieView.swift; sourceTree = "<group>"; };
 		B1FEB4982C7686630066EBBC /* PanGesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanGesture.swift; sourceTree = "<group>"; };
+		HS0001HS0001HS0001HS0001 /* HorizontalSwipeGesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HorizontalSwipeGesture.swift; sourceTree = "<group>"; };
 		F38DE6472D8243E2008B5C6D /* BatteryActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryActivityManager.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -733,6 +737,7 @@
 				14E9FEAD2C7325770062E83F /* Button+Bouncing.swift */,
 				B10348D82C74E56000475897 /* ConditionalModifier.swift */,
 				B1FEB4982C7686630066EBBC /* PanGesture.swift */,
+				HS0001HS0001HS0001HS0001 /* HorizontalSwipeGesture.swift */,
 				14FC6E4F2C7DED5600C7BEA5 /* DataTypes+Extensions.swift */,
 				B1C448952C9712C4001F0858 /* ActionBar.swift */,
 			);
@@ -764,6 +769,7 @@
 				AAF1C0122F00000100NOTCH02 /* NotchAlertContentView.swift */,
 				AAF1C0132F00000100NOTCH03 /* DailyBriefButton.swift */,
 				AAF1C0142F00000100NOTCH04 /* NotchAccentColor.swift */,
+				AAF1C0152F00000100NOTCH05 /* NotchScrollRegion.swift */,
 				14D570C52C5F38210011E668 /* Header.swift */,
 				14D570D12C5F6C6A0011E668 /* ExtrasMenu.swift */,
 				1471A8582C6281BD0058408D /* NotchWindow.swift */,
@@ -1039,6 +1045,7 @@
 				AAF1C0022F00000100NOTCH02 /* NotchAlertContentView.swift in Sources */,
 				AAF1C0032F00000100NOTCH03 /* DailyBriefButton.swift in Sources */,
 				AAF1C0042F00000100NOTCH04 /* NotchAccentColor.swift in Sources */,
+				AAF1C0052F00000100NOTCH05 /* NotchScrollRegion.swift in Sources */,
 				B172AAC02C95DA0B001623F1 /* InlineHUD.swift in Sources */,
 				14E9FEAA2C70BF610062E83F /* DownloadView.swift in Sources */,
 				B1B112912C6A572100093D8F /* EditPanelView.swift in Sources */,
@@ -1083,6 +1090,7 @@
 				11F748692EC9AC9600F841DB /* XPCHelperClient.swift in Sources */,
 				118EBE2D2E97165600D54B5A /* Bookmark.swift in Sources */,
 				B1FEB4992C7686630066EBBC /* PanGesture.swift in Sources */,
+				HS0002HS0002HS0002HS0002 /* HorizontalSwipeGesture.swift in Sources */,
 				11F748842ECB27DC00F841DB /* MusicSlotConfigurationView.swift in Sources */,
 				9A0887352C7AFF8E00C160EA /* TabSelectionView.swift in Sources */,
 				112FB7352CCF16F70015238C /* NotchSpaceManager.swift in Sources */,
