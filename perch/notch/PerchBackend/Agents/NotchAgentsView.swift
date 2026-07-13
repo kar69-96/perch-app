@@ -242,6 +242,8 @@ struct NotchAgentsView: View {
                 run: run,
                 connectionOfferCoordinator: connectionOfferCoordinator,
                 onApprove: { approved in respond(to: run, approved: approved) },
+                onSendReviewRespond: { approved in respondToSendReview(of: run, approved: approved) },
+                onExpandSendReview: { expandSendReview(of: run) },
                 onCancel: { cancel(run) },
                 onOpenDeliverable: { openDeliverable(of: run) },
                 onReply: { reply in companionManager.sendTypedMessage(reply) }
@@ -365,6 +367,21 @@ struct NotchAgentsView: View {
         Task { await subagentManager.respondToConfirmation(subagentId: run.id, approved: approved) }
     }
 
+    /// Answers the final send-review gate from the stage card — the draft goes
+    /// exactly as previewed (edits are made in the review editor window instead).
+    private func respondToSendReview(of run: BrowserSubagentRun, approved: Bool) {
+        Task {
+            await subagentManager.respondToSendReview(subagentId: run.id, approved: approved)
+        }
+    }
+
+    /// Opens the floating review editor with the full editable draft.
+    private func expandSendReview(of run: BrowserSubagentRun) {
+        SendReviewEditorWindowController.shared.present(
+            run: run, subagentManager: subagentManager
+        )
+    }
+
     private func cancel(_ run: BrowserSubagentRun) {
         Task { await subagentManager.cancel(subagentId: run.id) }
     }
@@ -425,6 +442,11 @@ private struct AgentLiveStageView: View {
     @ObservedObject var connectionOfferCoordinator: ServiceConnectionOfferCoordinator
     @ObservedObject private var titleService = AgentTitleService.shared
     let onApprove: (Bool) -> Void
+    /// The user's verdict on the FINAL send-review gate (Send / Don't send). The
+    /// draft goes exactly as previewed — edits happen in the review editor window.
+    let onSendReviewRespond: (Bool) -> Void
+    /// Opens the review editor window with the full editable draft.
+    let onExpandSendReview: () -> Void
     let onCancel: () -> Void
     /// Opens the hard output this run produced. Only ever called for a finished run
     /// holding a deliverable — the state whose card shows "Open" instead of "Cancel".
@@ -459,8 +481,10 @@ private struct AgentLiveStageView: View {
         .offset(y: AgentStageMetrics.verticalOffset)
         // The whole stage re-lays-out when the connect card takes the middle (the
         // title slides under the orb), so animate on the offer's presence and on
-        // the connect lifecycle that morphs the card in place.
+        // the connect lifecycle that morphs the card in place. The send-review
+        // card takes the middle band the same way.
         .animation(.smooth(duration: 0.34), value: connectionOffer)
+        .animation(.smooth(duration: 0.34), value: run.pendingSendReview)
         .animation(.smooth(duration: 0.28), value: connectionOfferCoordinator.connectState)
         .onAppear {
             withAnimation(.easeInOut(duration: 2.5).repeatForever(autoreverses: true)) {
@@ -508,7 +532,7 @@ private struct AgentLiveStageView: View {
 
     @ViewBuilder
     private var statusUnderOrb: some View {
-        if connectionOffer != nil {
+        if connectionOffer != nil || run.pendingSendReview != nil {
             Text(taskTitle)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Color(white: 0.92))
@@ -541,11 +565,25 @@ private struct AgentLiveStageView: View {
         }
     }
 
-    /// The stage's middle section: normally the task title (+ any inline ask), and
-    /// the connect card while this run's task is blocked on an app it needs.
+    /// The stage's middle section: normally the task title (+ any inline ask), the
+    /// send-review preview while this run is paused at the final send gate, and
+    /// the connect card while it's blocked on an app it needs.
     @ViewBuilder
     private var middleBand: some View {
-        if let connectionOffer {
+        if let sendReview = run.pendingSendReview {
+            // Same takeover as the connect card: the message about to leave is the
+            // stage's subject while the run is blocked on the user's verdict.
+            AgentSendReviewCardView(
+                sendReview: sendReview,
+                identityColor: identityColor,
+                onExpand: onExpandSendReview
+            )
+            .frame(maxWidth: .infinity, alignment: .center)
+            .transition(
+                .opacity.combined(with: .move(edge: .bottom))
+                    .combined(with: .scale(scale: 0.94))
+            )
+        } else if let connectionOffer {
             // The card is the stage's subject while it's up — center it in the band
             // the orb and the actions cluster leave, rather than letting it hang off
             // the orb like the (left-aligned) title it replaced.
@@ -617,7 +655,25 @@ private struct AgentLiveStageView: View {
 
     @ViewBuilder
     private var actionsColumn: some View {
-        if run.pendingConfirmation != nil {
+        if run.pendingSendReview != nil {
+            // The final send gate's two verdicts. Send approves the draft exactly
+            // as previewed; editing happens in the review window (the card's Edit
+            // button), which carries its own Send.
+            VStack(alignment: .trailing, spacing: 6) {
+                AgentPillButton(
+                    label: "Send",
+                    textColor: .black,
+                    fill: AnyShapeStyle(DS.Colors.warning),
+                    action: { onSendReviewRespond(true) }
+                )
+                AgentPillButton(
+                    label: "Don't send",
+                    textColor: .white,
+                    fill: AnyShapeStyle(Color.white.opacity(0.14)),
+                    action: { onSendReviewRespond(false) }
+                )
+            }
+        } else if run.pendingConfirmation != nil {
             VStack(alignment: .trailing, spacing: 6) {
                 AgentPillButton(
                     label: "Approve",

@@ -14,6 +14,11 @@ enum BrowserSubagentRequestMethod {
     static let status = "subagent.status"
     static let cancel = "subagent.cancel"
     static let confirm = "subagent.confirm"
+    // Answers a final send-review gate: the user's verdict on the exact outbound
+    // message (email / chat) a run is about to deliver to an external person.
+    // Carries the reviewId the matching event asked under, `approved`, and — on
+    // approval — the possibly-edited draft that is what actually sends.
+    static let sendReview = "subagent.sendReview"
     static let loginComplete = "subagent.loginComplete"
     // Answers a connection gate: the app has finished driving the connect popup(s)
     // for the toolkits the sidecar asked for (some connected, some maybe declined).
@@ -47,6 +52,11 @@ enum BrowserSubagentEventMethod {
     static let state = "subagent.state"
     static let frame = "subagent.frame"
     static let confirmRequest = "subagent.confirmRequest"
+    // The final send-review gate: the run paused with the exact draft of a message
+    // it is about to send to an external person (params carry "reviewId" +
+    // "draft"). The app previews it in the notch (editable in the review window),
+    // then answers with the sendReview request. Never trust-skipped.
+    static let sendReviewRequest = "subagent.sendReviewRequest"
     static let loginGate = "subagent.loginGate"
     // Asks the app to connect one or more Composio toolkits the task needs but the
     // user has not connected yet (params carry "toolkits": [slug]).
@@ -114,6 +124,9 @@ enum BrowserSubagentEvent {
     case state(subagentId: String, state: BrowserSubagentState)
     case frame(subagentId: String, jpegBase64: String, timestamp: Double)
     case confirmRequest(subagentId: String, actionId: String, description: String, tier: String?)
+    // The run paused at the final send-review gate with the exact outbound draft.
+    // The app previews/edits it, then answers with the sendReview request.
+    case sendReviewRequest(subagentId: String, review: PendingBrowserSubagentSendReview)
     case loginGate(subagentId: String, message: String)
     // The task needs Composio toolkits the user hasn't connected. The app shows the
     // connect popup(s), then answers with connectionComplete.
@@ -163,6 +176,12 @@ enum BrowserSubagentEvent {
             // sidecars that omit it still decode.
             let tier = params["tier"] as? String
             return .confirmRequest(subagentId: subagentId, actionId: actionId, description: description, tier: tier)
+
+        case BrowserSubagentEventMethod.sendReviewRequest:
+            guard let review = PendingBrowserSubagentSendReview.from(
+                params: params, subagentId: subagentId
+            ) else { return nil }
+            return .sendReviewRequest(subagentId: subagentId, review: review)
 
         case BrowserSubagentEventMethod.loginGate:
             let message = params["message"] as? String ?? "A Chrome window is open — sign in, then continue."
@@ -295,4 +314,74 @@ struct PendingBrowserSubagentConfirmation: Identifiable, Equatable {
     // The risk tier this action was gated under ("external" | "destructive"), so
     // the confirm banner can word the prompt by severity. nil when unclassified.
     let tier: String?
+}
+
+/// One attachment on an outbound message awaiting the user's send review.
+struct BrowserSubagentSendReviewAttachment: Identifiable, Equatable {
+    // Identity is the path (or the name when the sidecar sent no path) so SwiftUI
+    // lists stay stable when the user adds/removes entries around it.
+    var id: String { path ?? name }
+    let name: String
+    // The local file path the send will actually read; nil when the sidecar could
+    // only name the attachment (shown, but not re-addable if removed).
+    let path: String?
+}
+
+/// The exact outbound message a run paused on at the final send-review gate —
+/// the payload the user previews in the notch and may edit in the review window
+/// before anything sends. Mirrors the sidecar's `OutboundDraft`
+/// (safety/send_review.py).
+struct PendingBrowserSubagentSendReview: Identifiable, Equatable {
+    let id: String          // the sidecar's reviewId
+    let subagentId: String
+    // "email" | "chat" | "message" — chooses which fields the UI surfaces.
+    let channel: String
+    // The connected app the message leaves through ("gmail", "slack").
+    let appSlug: String
+    // The full operation slug ("GMAIL_SEND_EMAIL"), for tooltips/logging.
+    let actionSlug: String
+    let to: [String]
+    let subject: String?
+    let body: String
+    let cc: [String]
+    let bcc: [String]
+    let attachments: [BrowserSubagentSendReviewAttachment]
+    // Which draft fields the sidecar can write edits back into. The editor only
+    // offers editing (and attachment add/remove) for fields listed here — an edit
+    // to anything else would be silently dropped by the sidecar.
+    let editableFields: Set<String>
+
+    /// Human-readable destination line ("vendor@example.com" / "#general" /
+    /// the app name when the operation carries no recipient).
+    var destinationDisplay: String {
+        to.isEmpty ? appSlug.capitalized : to.joined(separator: ", ")
+    }
+
+    /// Decodes the `subagent.sendReviewRequest` params, or nil when malformed.
+    static func from(params: [String: Any], subagentId: String) -> PendingBrowserSubagentSendReview? {
+        guard let reviewId = params["reviewId"] as? String,
+              let draft = params["draft"] as? [String: Any],
+              let body = draft["body"] as? String else { return nil }
+        let attachments = (draft["attachments"] as? [[String: Any]] ?? []).compactMap {
+            entry -> BrowserSubagentSendReviewAttachment? in
+            guard let name = entry["name"] as? String, !name.isEmpty else { return nil }
+            return BrowserSubagentSendReviewAttachment(
+                name: name, path: entry["path"] as? String
+            )
+        }
+        return PendingBrowserSubagentSendReview(
+            id: reviewId,
+            subagentId: subagentId,
+            channel: draft["channel"] as? String ?? "message",
+            appSlug: draft["appSlug"] as? String ?? "",
+            actionSlug: draft["actionSlug"] as? String ?? "",
+            to: draft["to"] as? [String] ?? [],
+            subject: draft["subject"] as? String,
+            body: body,
+            cc: draft["cc"] as? [String] ?? [],
+            bcc: draft["bcc"] as? [String] ?? [],
+            attachments: attachments,
+            editableFields: Set(draft["editableFields"] as? [String] ?? [])
+        )
+    }
 }
