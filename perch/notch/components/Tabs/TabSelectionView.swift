@@ -16,6 +16,7 @@ struct TabModel: Identifiable {
 }
 
 let homeTab = TabModel(label: "Home", icon: "house.fill", view: .home)
+let agentsTab = TabModel(label: "Agents", icon: "triangle.fill", view: .agents)
 let shelfTab = TabModel(label: "Shelf", icon: "tray.fill", view: .shelf)
 
 struct TabSelectionView: View {
@@ -23,7 +24,7 @@ struct TabSelectionView: View {
     @Namespace var animation
 
     private var visibleTabs: [TabModel] {
-        [homeTab]
+        [homeTab, agentsTab]
     }
 
     var body: some View {

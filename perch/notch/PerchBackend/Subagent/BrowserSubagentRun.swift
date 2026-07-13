@@ -34,6 +34,20 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
     /// wrap-up can name what was done ("all done — i finished <task>…").
     let taskDescription: String
 
+    /// When this run object was created — the Agents tab shows elapsed time from
+    /// here as the run's live runtime.
+    let startedAt = Date()
+
+    /// Seed for the run's identity gradient (the Agents-tab orb). Defaults to the
+    /// run id, but a task started from the tab's compose page adopts the preview
+    /// orb the user was already looking at — the orb they typed to IS the agent.
+    var gradientSeed: String { gradientSeedOverride ?? id }
+    @Published private var gradientSeedOverride: String?
+
+    func adoptGradientSeed(_ seed: String) {
+        gradientSeedOverride = seed
+    }
+
     /// The originating turn's trace document. This run's lifecycle events and any
     /// AppleScript it executes are appended here so the turn that started the task
     /// captures everything the agent did, even after the user moves on.

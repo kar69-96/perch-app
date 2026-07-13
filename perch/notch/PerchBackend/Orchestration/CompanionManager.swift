@@ -2211,7 +2211,9 @@ final class CompanionManager: ObservableObject {
             resultSummary: completionMessage,
             finalUrl: finishedRun.finalUrl,
             didSucceed: true,
-            deliverableLabel: finishedRun.deliverableLabel
+            deliverableLabel: finishedRun.deliverableLabel,
+            gradientSeed: finishedRun.gradientSeed,
+            shortTitle: AgentTitleService.shared.cachedTitle(for: finishedRun.taskDescription)
         )
         // Close the task in CONVERSATION history too — without this the model
         // only ever sees "on it!" and treats the old task as live forever, which

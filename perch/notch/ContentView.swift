@@ -550,6 +550,11 @@ struct ContentView: View {
                             serviceConnectionOfferCoordinator: companionManager.serviceConnectionOfferCoordinator,
                             albumArtNamespace: albumArtNamespace
                         )
+                    case .agents:
+                        NotchAgentsView(
+                            subagentManager: companionManager.browserSubagentManager,
+                            historyStore: companionManager.agentRunHistoryStore
+                        )
                     case .shelf:
                         ShelfView()
                     case .settings:

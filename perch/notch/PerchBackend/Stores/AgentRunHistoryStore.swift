@@ -32,6 +32,14 @@ struct AgentRunRecord: Codable, Identifiable, Equatable {
     /// paired with `finalUrlString` so the card can label the deliverable link
     /// instead of the generic "Open Agent". Optional so older records still decode.
     let deliverableLabel: String?
+    /// Seed of the live run's identity gradient, so the history row shows the
+    /// SAME orb the agent had while working. Optional so older records decode
+    /// (they fall back to the record id).
+    let gradientSeed: String?
+    /// The generated 2–4 word display title the run carried while live, so the
+    /// history row shows the same name without re-generating. Optional so older
+    /// records decode (they fall back to the heuristic summary).
+    let shortTitle: String?
 }
 
 /// Loads and saves the agent run history. All access is main-actor because the
@@ -58,7 +66,9 @@ final class AgentRunHistoryStore: ObservableObject {
         finalUrl: URL?,
         didSucceed: Bool,
         workflowPlaybookSlug: String? = nil,
-        deliverableLabel: String? = nil
+        deliverableLabel: String? = nil,
+        gradientSeed: String? = nil,
+        shortTitle: String? = nil
     ) {
         let record = AgentRunRecord(
             id: UUID(),
@@ -69,7 +79,9 @@ final class AgentRunHistoryStore: ObservableObject {
             tintIndex: runs.count % 3,
             didSucceed: didSucceed,
             workflowPlaybookSlug: workflowPlaybookSlug,
-            deliverableLabel: deliverableLabel
+            deliverableLabel: deliverableLabel,
+            gradientSeed: gradientSeed,
+            shortTitle: shortTitle
         )
         var updatedRuns = [record] + runs
         if updatedRuns.count > Self.maximumStoredRuns {

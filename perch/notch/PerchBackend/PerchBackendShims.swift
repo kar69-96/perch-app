@@ -50,6 +50,15 @@ extension Notification.Name {
     /// Posted when the text-input surface is dismissed, so the notch window can
     /// relinquish keyboard focus (mirror of `.perchShowTextInput`).
     static let perchTextInputDidDismiss = Notification.Name("perchTextInputDidDismiss")
+    /// Posted while an Agents-tab text field is on stage (new-agent compose box
+    /// or a reply field), so the notch window can accept keystrokes. Mirror pair
+    /// of `.perchShowTextInput`/`.perchTextInputDidDismiss`, without the chat
+    /// composer's window-sizing and click-outside side effects.
+    static let perchAgentsInputFocusNeeded = Notification.Name("perchAgentsInputFocusNeeded")
+    static let perchAgentsInputFocusEnded = Notification.Name("perchAgentsInputFocusEnded")
+    /// Posted on a click in an Agents-tab field to re-apply the key-focus grant
+    /// without affecting the lifecycle refcount (idempotent).
+    static let perchAgentsInputFocusReassert = Notification.Name("perchAgentsInputFocusReassert")
     /// Posted to open the notch's tray (Shelf) page as a drop zone for query
     /// context — fired by the composer's "+" button.
     static let perchShowShelf = Notification.Name("perchShowShelf")
