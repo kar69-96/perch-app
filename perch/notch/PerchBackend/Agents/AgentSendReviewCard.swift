@@ -5,11 +5,13 @@
 //  The compact in-notch preview for the FINAL send-review gate: a run is about
 //  to deliver a message to an external person (email / chat) and is blocked
 //  until the user answers. Renders in the middle band of that agent's live
-//  stage — the same takeover the `connect_app` card does — showing who the
-//  message goes to and the first lines of what it says. Deliberately
-//  non-intrusive: reading + Send / Don't send happens right here; the expand
-//  button opens the lightweight review editor window (SendReviewEditorPanel)
-//  for full To / From / Subject / body / attachment editing.
+//  stage — the same takeover the `connect_app` card does — as the picked
+//  "hero quote" design: a one-line "Send to <recipient>" caption with the Edit
+//  pencil right beside it, and the message itself as a word-capped quote with
+//  an amber rule. Deliberately super simple: reading + the Send / Don't send
+//  verdicts (stage actions column) happen right here; the pencil opens the
+//  lightweight review editor window (SendReviewEditorPanel) for the full
+//  To / From / Subject / body / attachment editing.
 //
 
 import AppKit
@@ -22,93 +24,66 @@ struct AgentSendReviewCardView: View {
     /// Opens the review editor window with the full editable draft.
     let onExpand: () -> Void
 
+    /// How many words of the message the condensed preview shows before "…" —
+    /// enough to know what's being said, small enough to stay non-intrusive.
+    private static let previewWordLimit = 22
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            headerRow
-            destinationRow
-            bodyPreview
+        VStack(alignment: .leading, spacing: 7) {
+            captionRow
+            quotedPreview
         }
-        .frame(maxWidth: 300, alignment: .leading)
+        .frame(maxWidth: 340, alignment: .leading)
     }
 
-    /// "Review before sending" + the channel glyph, in the amber "needs you"
-    /// language — status is amber, identity stays on the orb.
-    private var headerRow: some View {
+    /// "Send to <recipient>" + the Edit pencil, in one scannable line. The
+    /// pencil sits here — next to the destination, before the eye reaches the
+    /// message — so editing is one reach away from the thing being judged.
+    private var captionRow: some View {
         HStack(spacing: 6) {
             Image(systemName: channelGlyphName)
                 .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(DS.Colors.warning)
-            Text("Review before sending")
-                .font(.system(size: 13, weight: .bold))
+            Text("Send to")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color(white: 0.66))
+                .lineLimit(1)
+            Text(sendReview.destinationDisplay)
+                .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
-            Spacer(minLength: 6)
-            expandButton
-        }
-    }
-
-    /// Who the message goes to (and its subject, for email) in one scannable line.
-    private var destinationRow: some View {
-        HStack(spacing: 5) {
-            Text("TO")
-                .font(.system(size: 8.5, weight: .bold))
-                .kerning(0.8)
-                .foregroundStyle(Color(white: 0.5))
-            Text(sendReview.destinationDisplay)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Color(white: 0.92))
-                .lineLimit(1)
                 .truncationMode(.middle)
-            if let subject = sendReview.subject, !subject.isEmpty {
-                Text("·")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color(white: 0.4))
-                Text(subject)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color(white: 0.75))
-                    .lineLimit(1)
-            }
+            editPencilButton
         }
     }
 
-    /// The first lines of the message itself — the thing being approved — plus
-    /// an attachment count when the draft carries any.
-    private var bodyPreview: some View {
-        HStack(alignment: .top, spacing: 6) {
-            Text(sendReview.body)
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(Color(white: 0.62))
-                .lineLimit(2)
+    /// The message itself, word-capped, as a quote on an amber rule — the
+    /// payload is the card's subject, not chrome around it.
+    private var quotedPreview: some View {
+        HStack(alignment: .top, spacing: 0) {
+            Rectangle()
+                .fill(DS.Colors.warning)
+                .frame(width: 2)
+            Text("\u{201C}\(wordCappedBody)\u{201D}")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color(white: 0.91))
+                .lineLimit(3)
+                .lineSpacing(3)
                 .multilineTextAlignment(.leading)
-            if !sendReview.attachments.isEmpty {
-                HStack(spacing: 3) {
-                    Image(systemName: "paperclip")
-                        .font(.system(size: 8, weight: .semibold))
-                    Text("\(sendReview.attachments.count)")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .foregroundStyle(Color(white: 0.6))
-                .padding(.top, 1)
-            }
+                .padding(.leading, 12)
         }
+        .padding(.vertical, 2)
     }
 
-    /// Opens the full review editor window. Kept quiet (icon-first) so the two
-    /// real verdicts — Send / Don't send in the stage's actions column — stay the
-    /// visual anchors of the ask.
-    private var expandButton: some View {
+    /// The Edit affordance: a small pencil that opens the full review editor.
+    private var editPencilButton: some View {
         Button(action: onExpand) {
-            HStack(spacing: 4) {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 8.5, weight: .bold))
-                Text("Edit")
-                    .font(.system(size: 10.5, weight: .semibold))
-            }
-            .foregroundStyle(Color(white: 0.85))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Color.white.opacity(0.10)))
-            .contentShape(Capsule())
+            Image(systemName: "pencil")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(Color(white: 0.9))
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.white.opacity(0.10)))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .onHover { isHovering in
@@ -118,7 +93,19 @@ struct AgentSendReviewCardView: View {
                 NSCursor.pop()
             }
         }
-        .help("Open the message in the review editor")
+        .help("Edit the message before it sends")
+    }
+
+    /// The first `previewWordLimit` words of the body (newlines flattened so the
+    /// quote stays a compact block), with an ellipsis when anything was cut.
+    private var wordCappedBody: String {
+        let words = sendReview.body
+            .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+            .map(String.init)
+        if words.count <= Self.previewWordLimit {
+            return words.joined(separator: " ")
+        }
+        return words.prefix(Self.previewWordLimit).joined(separator: " ") + "…"
     }
 
     private var channelGlyphName: String {
