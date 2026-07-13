@@ -656,22 +656,25 @@ private struct AgentLiveStageView: View {
     @ViewBuilder
     private var actionsColumn: some View {
         if run.pendingSendReview != nil {
-            // The final send gate's two verdicts. Send approves the draft exactly
-            // as previewed; editing happens in the review window (the card's Edit
-            // button), which carries its own Send.
-            VStack(alignment: .trailing, spacing: 6) {
-                AgentPillButton(
-                    label: "Send",
-                    textColor: .black,
-                    fill: AnyShapeStyle(DS.Colors.warning),
+            // The final send gate's two verdicts, as bare icon circles (the picked
+            // super-simple notch design): green check = send the draft exactly as
+            // previewed, ✕ = don't send. Editing happens in the review window (the
+            // card's amber pencil), which carries its own Send.
+            VStack(alignment: .center, spacing: 8) {
+                AgentVerdictCircleButton(
+                    systemImageName: "checkmark",
+                    glyphColor: Color(red: 0.02, green: 0.07, blue: 0.04),
+                    fill: DS.Colors.success,
                     action: { onSendReviewRespond(true) }
                 )
-                AgentPillButton(
-                    label: "Don't send",
-                    textColor: .white,
-                    fill: AnyShapeStyle(Color.white.opacity(0.14)),
+                .help("Send it")
+                AgentVerdictCircleButton(
+                    systemImageName: "xmark",
+                    glyphColor: Color(white: 0.91),
+                    fill: Color.white.opacity(0.12),
                     action: { onSendReviewRespond(false) }
                 )
+                .help("Don't send")
             }
         } else if run.pendingConfirmation != nil {
             VStack(alignment: .trailing, spacing: 6) {
@@ -1114,6 +1117,28 @@ private struct AgentReplyField: View {
         guard !reply.isEmpty else { return }
         draft = ""
         onSubmit(reply)
+    }
+}
+
+/// A bare circular icon verdict (the send gate's ✓ / ✕) — the icon-only sibling
+/// of `AgentPillButton` for asks whose two answers need no words.
+private struct AgentVerdictCircleButton: View {
+    let systemImageName: String
+    let glyphColor: Color
+    let fill: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImageName)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(glyphColor)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(fill))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .agentPointingHandCursor()
     }
 }
 

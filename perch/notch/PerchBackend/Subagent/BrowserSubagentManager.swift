@@ -82,6 +82,7 @@ final class BrowserSubagentManager: ObservableObject {
                     channel: "email",
                     appSlug: "gmail",
                     actionSlug: "GMAIL_SEND_EMAIL",
+                    fromAddress: "you@gmail.com",
                     to: ["events@fogline.example"],
                     subject: "Availability for Friday evening — party of 12",
                     body: "Hi there,\n\nI'm checking whether Fogline has availability this Friday from 7pm for a group of 12. We'd need a semi-private area if possible — happy to put down a deposit.\n\nCould you let me know what options and minimums look like?\n\nThanks!",

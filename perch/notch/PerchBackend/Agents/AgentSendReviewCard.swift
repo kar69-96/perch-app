@@ -75,14 +75,15 @@ struct AgentSendReviewCardView: View {
         .padding(.vertical, 2)
     }
 
-    /// The Edit affordance: a small pencil that opens the full review editor.
+    /// The Edit affordance: a small pencil in the gate's amber accent, so the
+    /// one editable thing on the card reads as part of the "needs you" moment.
     private var editPencilButton: some View {
         Button(action: onExpand) {
             Image(systemName: "pencil")
                 .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(Color(white: 0.9))
+                .foregroundStyle(DS.Colors.warning)
                 .frame(width: 20, height: 20)
-                .background(Circle().fill(Color.white.opacity(0.10)))
+                .background(Circle().fill(DS.Colors.warning.opacity(0.16)))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

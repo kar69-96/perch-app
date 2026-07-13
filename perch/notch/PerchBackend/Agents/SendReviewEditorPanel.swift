@@ -2,17 +2,20 @@
 //  SendReviewEditorPanel.swift
 //  Perch
 //
-//  The expanded state of the final send-review gate: a lightweight floating
-//  editor window for the exact message a run is about to send. Shows the full
-//  envelope — From (the connected account), To, Cc/Bcc, Subject — the editable
-//  body, and the attachments (add / remove). "Send" approves the edited draft
-//  (the sidecar writes the edits back into the outbound call before it
-//  executes); "Don't send" declines and the task is abandoned.
+//  The expanded state of the final send-review gate: a floating, glassy
+//  black-tinted window holding the exact message a run is about to send, pared
+//  down to the bare items needed to proofread or edit — the envelope lines
+//  (FROM as the connected account's real address, TO, SUBJECT), the body as
+//  plain text on the surface (no boxed chrome), a quiet attachments line, and
+//  the two verdicts. "Send" approves the edited draft (the sidecar writes the
+//  edits back into the outbound call before it executes); "Don't send" declines
+//  and the task is abandoned.
 //
 //  AppKit is used only for the window shell (NSPanel is the supported way to
-//  float a borderless, key-accepting utility window); everything inside is
-//  SwiftUI. The panel observes the run and closes itself if the review resolves
-//  elsewhere (answered on the stage card, run cancelled, sidecar died).
+//  float a borderless, key-accepting utility window) and the behind-window
+//  blur (NSVisualEffectView); everything inside is SwiftUI. The panel observes
+//  the run and closes itself if the review resolves elsewhere (answered on the
+//  stage card, run cancelled, sidecar died).
 //
 
 import AppKit
@@ -53,7 +56,7 @@ final class SendReviewEditorWindowController {
 
         let hostingView = NSHostingView(rootView: editorView)
         let newPanel = SendReviewKeyablePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 480),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 460),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -95,6 +98,21 @@ private final class SendReviewKeyablePanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
+/// The behind-window blur that makes the panel read as slightly-opaque black
+/// glass: whatever is behind the window shows through, dimmed by the tint the
+/// SwiftUI layer draws over it.
+private struct BehindWindowBlurView: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let effectView = NSVisualEffectView()
+        effectView.material = .hudWindow
+        effectView.blendingMode = .behindWindow
+        effectView.state = .active
+        return effectView
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
 // MARK: - Editor view
 
 struct SendReviewEditorView: View {
@@ -108,7 +126,6 @@ struct SendReviewEditorView: View {
 
     @State private var toText: String
     @State private var ccText: String
-    @State private var bccText: String
     @State private var subjectText: String
     @State private var bodyText: String
     @State private var attachments: [BrowserSubagentSendReviewAttachment]
@@ -125,7 +142,6 @@ struct SendReviewEditorView: View {
         self.onClose = onClose
         _toText = State(initialValue: sendReview.to.joined(separator: ", "))
         _ccText = State(initialValue: sendReview.cc.joined(separator: ", "))
-        _bccText = State(initialValue: sendReview.bcc.joined(separator: ", "))
         _subjectText = State(initialValue: sendReview.subject ?? "")
         _bodyText = State(initialValue: sendReview.body)
         _attachments = State(initialValue: sendReview.attachments)
@@ -139,105 +155,79 @@ struct SendReviewEditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            titleBar
-            Divider().overlay(Color.white.opacity(0.08))
-            envelopeFields
-                .padding(.horizontal, 18)
-                .padding(.top, 12)
+            envelopeLines
             bodyEditor
-                .padding(.horizontal, 18)
-                .padding(.top, 10)
-            attachmentsRow
-                .padding(.horizontal, 18)
-                .padding(.top, 10)
+                .padding(.top, 14)
             footer
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
+                .padding(.top, 12)
         }
-        .frame(width: 560)
+        .padding(.horizontal, 20)
+        .padding(.top, 16)
+        .padding(.bottom, 14)
+        .frame(width: 500)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(hex: "121316"))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
-        )
-    }
-
-    // MARK: Title bar
-
-    private var titleBar: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(identityColor)
-                .frame(width: 8, height: 8)
-                .shadow(color: identityColor.opacity(0.7), radius: 4)
-            Text("Review before sending")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.white)
-            Text("via \(sendReview.appSlug.capitalized)")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color(white: 0.55))
-                .help(sendReview.actionSlug)
-            Spacer()
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Color(white: 0.6))
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(Color.white.opacity(0.07)))
-                    .contentShape(Circle())
+            // Slightly-opaque black glass: behind-window blur under a dark tint.
+            ZStack {
+                BehindWindowBlurView()
+                Color.black.opacity(0.55)
             }
-            .buttonStyle(.plain)
-            .sendReviewPointingHandCursor()
-            .help("Close without deciding — the agent keeps waiting")
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+        )
+        // A quiet way out that decides nothing — the agent keeps waiting.
+        .overlay(alignment: .topTrailing) {
+            closeButton
+                .padding(10)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
     }
 
-    // MARK: Envelope (From / To / Cc / Bcc / Subject)
+    // MARK: Envelope (bare lines: FROM / TO / [CC] / SUBJECT)
 
-    private var envelopeFields: some View {
-        VStack(spacing: 7) {
-            // From is display-only: the message leaves through the account the
-            // user connected — there is nothing else it could send as.
-            envelopeRow(label: "FROM") {
-                Text("Your connected \(sendReview.appSlug.capitalized) account")
+    private var envelopeLines: some View {
+        VStack(spacing: 0) {
+            // FROM is display-only: the message leaves through the account the
+            // user connected — shown as that account's real address when the
+            // sidecar could read it.
+            envelopeLine(label: "FROM") {
+                Text(sendReview.fromAddress
+                    ?? "Your connected \(sendReview.appSlug.capitalized) account")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color(white: 0.55))
             }
-            envelopeRow(label: "TO") {
+            envelopeLine(label: "TO") {
                 editableField("Recipient", text: $toText, fieldName: "to")
             }
+            // CC stays out of the bare view unless the draft actually carries one
+            // (then the user must be able to see and fix it).
+            if isEmail && !sendReview.cc.isEmpty {
+                envelopeLine(label: "CC") {
+                    editableField("Cc", text: $ccText, fieldName: "cc")
+                }
+            }
             if isEmail {
-                envelopeRow(label: "CC") {
-                    editableField("Add cc…", text: $ccText, fieldName: "cc")
-                }
-                envelopeRow(label: "BCC") {
-                    editableField("Add bcc…", text: $bccText, fieldName: "bcc")
-                }
-                envelopeRow(label: "SUBJECT") {
+                envelopeLine(label: "SUBJECT") {
                     editableField("Subject", text: $subjectText, fieldName: "subject")
                 }
             }
         }
     }
 
-    private func envelopeRow(label: String, @ViewBuilder content: () -> some View) -> some View {
+    private func envelopeLine(label: String, @ViewBuilder content: () -> some View) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(label)
                 .font(.system(size: 9, weight: .bold))
                 .kerning(0.8)
-                .foregroundStyle(Color(white: 0.45))
-                .frame(width: 52, alignment: .trailing)
+                .foregroundStyle(Color(white: 0.43))
+                .frame(width: 50, alignment: .leading)
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 6)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1)
+            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
         }
     }
 
@@ -251,7 +241,7 @@ struct SendReviewEditorView: View {
         if isEditable(fieldName) {
             TextField(placeholder, text: text)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
         } else {
             Text(text.wrappedValue.isEmpty ? "—" : text.wrappedValue)
@@ -260,100 +250,111 @@ struct SendReviewEditorView: View {
         }
     }
 
-    // MARK: Body
+    // MARK: Body — plain text on the glass, no boxed chrome
 
     @ViewBuilder
     private var bodyEditor: some View {
         if isEditable("body") {
             TextEditor(text: $bodyText)
-                .font(.system(size: 12.5, weight: .regular))
-                .foregroundStyle(.white)
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(Color(white: 0.93))
+                .lineSpacing(4)
                 .scrollContentBackground(.hidden)
-                .padding(8)
-                .frame(minHeight: 150, maxHeight: 220)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(0.04))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                )
+                .frame(minHeight: 170, maxHeight: 240)
         } else {
             ScrollView {
                 Text(bodyText)
-                    .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(Color(white: 0.8))
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(Color(white: 0.85))
+                    .lineSpacing(4)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
             }
-            .frame(minHeight: 150, maxHeight: 220)
+            .frame(minHeight: 170, maxHeight: 240)
         }
     }
 
-    // MARK: Attachments
+    // MARK: Footer — attachments left, verdicts right, one hairline above
 
-    private var attachmentsRow: some View {
-        HStack(spacing: 6) {
+    private var footer: some View {
+        HStack(spacing: 8) {
+            attachmentsCluster
+            Spacer(minLength: 8)
+            Button {
+                onRespond(false, nil)
+            } label: {
+                Text("Don't send")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.white.opacity(0.12)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .sendReviewPointingHandCursor()
+            Button {
+                onRespond(true, editedDraftDictionary())
+            } label: {
+                Text("Send")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(DS.Colors.warning))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .sendReviewPointingHandCursor()
+        }
+        .padding(.top, 10)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
+        }
+    }
+
+    /// The attachments as one quiet inline line: each name with its remove ✕,
+    /// then "+ Add" when the sidecar can write attachments back.
+    private var attachmentsCluster: some View {
+        HStack(spacing: 9) {
             ForEach(attachments) { attachment in
-                attachmentChip(attachment)
+                HStack(spacing: 4) {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Color(white: 0.55))
+                    Text(attachment.name)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color(white: 0.72))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 130)
+                        .help(attachment.path ?? attachment.name)
+                    if isEditable("attachments") {
+                        Button {
+                            attachments.removeAll { $0.id == attachment.id }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 7, weight: .bold))
+                                .foregroundStyle(Color(white: 0.5))
+                                .contentShape(Rectangle().inset(by: -4))
+                        }
+                        .buttonStyle(.plain)
+                        .sendReviewPointingHandCursor()
+                        .help("Remove this attachment")
+                    }
+                }
             }
             if isEditable("attachments") {
                 Button(action: addAttachments) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "paperclip")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text(attachments.isEmpty ? "Add attachment" : "Add")
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundStyle(Color(white: 0.75))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule().strokeBorder(
-                            Color.white.opacity(0.18),
-                            style: StrokeStyle(lineWidth: 1, dash: [3, 3])
-                        )
-                    )
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .sendReviewPointingHandCursor()
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(minHeight: 26)
-    }
-
-    private func attachmentChip(_ attachment: BrowserSubagentSendReviewAttachment) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "paperclip")
-                .font(.system(size: 8.5, weight: .semibold))
-                .foregroundStyle(Color(white: 0.6))
-            Text(attachment.name)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color(white: 0.85))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(attachment.path ?? attachment.name)
-            if isEditable("attachments") {
-                Button {
-                    attachments.removeAll { $0.id == attachment.id }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 7.5, weight: .bold))
-                        .foregroundStyle(Color(white: 0.55))
+                    Text("+ Add")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(white: 0.62))
                         .contentShape(Rectangle().inset(by: -4))
                 }
                 .buttonStyle(.plain)
                 .sendReviewPointingHandCursor()
-                .help("Remove this attachment")
+                .help("Attach a file")
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(Capsule().fill(Color.white.opacity(0.07)))
-        .frame(maxWidth: 180)
     }
 
     private func addAttachments() {
@@ -373,45 +374,18 @@ struct SendReviewEditorView: View {
         attachments = attachments + addedAttachments.filter { !existingIds.contains($0.id) }
     }
 
-    // MARK: Footer
-
-    private var footer: some View {
-        HStack(spacing: 8) {
-            Text(sendReview.channel == "email" ? "Nothing sends until you approve." : "Nothing posts until you approve.")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color(white: 0.45))
-            Spacer()
-            Button {
-                onRespond(false, nil)
-            } label: {
-                Text("Don't send")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.white.opacity(0.12)))
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .sendReviewPointingHandCursor()
-            Button {
-                onRespond(true, editedDraftDictionary())
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "paperplane.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("Send")
-                        .font(.system(size: 12, weight: .bold))
-                }
-                .foregroundStyle(.black)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 7)
-                .background(Capsule().fill(DS.Colors.warning))
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .sendReviewPointingHandCursor()
+    private var closeButton: some View {
+        Button(action: onClose) {
+            Image(systemName: "xmark")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(Color(white: 0.55))
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.white.opacity(0.07)))
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .sendReviewPointingHandCursor()
+        .help("Close without deciding — the agent keeps waiting")
     }
 
     // MARK: Edited draft
@@ -430,7 +404,6 @@ struct SendReviewEditorView: View {
         var editedDraft: [String: Any] = [:]
         if isEditable("to") { editedDraft["to"] = parseRecipients(toText) }
         if isEditable("cc") { editedDraft["cc"] = parseRecipients(ccText) }
-        if isEditable("bcc") { editedDraft["bcc"] = parseRecipients(bccText) }
         if isEditable("subject") { editedDraft["subject"] = subjectText }
         if isEditable("body") { editedDraft["body"] = bodyText }
         if isEditable("attachments") {

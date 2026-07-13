@@ -340,6 +340,10 @@ struct PendingBrowserSubagentSendReview: Identifiable, Equatable {
     let appSlug: String
     // The full operation slug ("GMAIL_SEND_EMAIL"), for tooltips/logging.
     let actionSlug: String
+    // The address the connected account authenticates as — the editor's FROM
+    // line. Display-only (a send can only leave through the connected account);
+    // nil when the sidecar's identity lookup was unavailable.
+    let fromAddress: String?
     let to: [String]
     let subject: String?
     let body: String
@@ -375,6 +379,7 @@ struct PendingBrowserSubagentSendReview: Identifiable, Equatable {
             channel: draft["channel"] as? String ?? "message",
             appSlug: draft["appSlug"] as? String ?? "",
             actionSlug: draft["actionSlug"] as? String ?? "",
+            fromAddress: draft["from"] as? String,
             to: draft["to"] as? [String] ?? [],
             subject: draft["subject"] as? String,
             body: body,
