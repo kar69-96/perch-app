@@ -79,21 +79,22 @@ struct AgentSendReviewCardView: View {
     /// height: a one-liner renders one line, a longer draft grows to four, and
     /// the stage keeps the whole notification vertically centered either way.
     private var quotedPreview: some View {
-        HStack(alignment: .top, spacing: 0) {
-            Rectangle()
-                .fill(DS.Colors.warning)
-                .frame(width: 2)
-            Text("\u{201C}\(wordCappedBody)\u{201D}")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Color(white: 0.91))
-                .lineLimit(4)
-                .lineSpacing(3)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, 12)
-                .frame(maxWidth: 296, alignment: .leading)
-        }
-        .padding(.vertical, 2)
+        Text("\u{201C}\(wordCappedBody)\u{201D}")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Color(white: 0.91))
+            .lineLimit(4)
+            .lineSpacing(3)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 296, alignment: .leading)
+            .padding(.leading, 12)
+            // The amber rule is an OVERLAY sized to the text, never a sibling —
+            // a sibling Rectangle greedily accepts the stage's full height and
+            // stretches a one-line quote into a tall empty block.
+            .overlay(alignment: .leading) {
+                Capsule().fill(DS.Colors.warning).frame(width: 2)
+            }
+            .padding(.vertical, 2)
     }
 
     /// The two verdicts, snug beside the message: green check sends, ✕ refuses.
