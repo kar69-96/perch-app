@@ -306,7 +306,9 @@ struct SendReviewEditorView: View {
                     .foregroundStyle(.black)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 7)
-                    .background(Capsule().fill(DS.Colors.warning))
+                    // Green = go, matching the notch card's check verdict; amber
+                    // stays the "needs you" status color, not the action color.
+                    .background(Capsule().fill(DS.Colors.success))
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
