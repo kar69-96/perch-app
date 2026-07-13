@@ -199,8 +199,13 @@ struct SendReviewEditorView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color(white: 0.55))
             }
-            envelopeLine(label: "TO") {
-                editableField("Recipient", text: $toText, fieldName: "to")
+            // A public post (a tweet, a repo comment) has no recipient at all —
+            // the TO line disappears rather than showing an empty dash, so the
+            // one editor ports to any written task without app-specific views.
+            if !sendReview.to.isEmpty || isEditable("to") {
+                envelopeLine(label: "TO") {
+                    editableField("Recipient", text: $toText, fieldName: "to")
+                }
             }
             // CC stays out of the bare view unless the draft actually carries one
             // (then the user must be able to see and fix it).

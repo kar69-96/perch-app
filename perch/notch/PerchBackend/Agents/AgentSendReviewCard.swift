@@ -44,7 +44,10 @@ struct AgentSendReviewCardView: View {
             Image(systemName: channelGlyphName)
                 .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(DS.Colors.warning)
-            Text("Send to")
+            // "Send to Mom" / "Send to #design-team", but a recipient-less draft
+            // (a tweet, a public comment) reads "Post on X" — destinationDisplay
+            // already falls back to the app's name when there's no recipient.
+            Text(sendReview.to.isEmpty ? "Post on" : "Send to")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Color(white: 0.66))
                 .lineLimit(1)
