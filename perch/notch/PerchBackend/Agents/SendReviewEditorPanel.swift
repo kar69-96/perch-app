@@ -169,7 +169,7 @@ struct SendReviewEditorView: View {
             // shows through faintly and the text sits directly on the tint.
             ZStack {
                 BehindWindowBlurView()
-                Color(red: 0.16, green: 0.165, blue: 0.20).opacity(0.55)
+                Color(red: 0.10, green: 0.105, blue: 0.135).opacity(0.72)
             }
         )
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
