@@ -89,7 +89,7 @@ final class BrowserSubagentManager: ObservableObject {
                     cc: [],
                     bcc: [],
                     attachments: [],
-                    editableFields: ["to", "subject", "body", "cc", "bcc", "attachments"]
+                    editableFields: ["to", "subject", "body", "cc", "bcc"]
                 )
             ),
             // A run that FINISHED holding a hard output: the state that keeps its card

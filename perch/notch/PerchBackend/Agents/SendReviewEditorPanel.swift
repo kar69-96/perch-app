@@ -128,7 +128,6 @@ struct SendReviewEditorView: View {
     @State private var ccText: String
     @State private var subjectText: String
     @State private var bodyText: String
-    @State private var attachments: [BrowserSubagentSendReviewAttachment]
 
     init(
         sendReview: PendingBrowserSubagentSendReview,
@@ -144,7 +143,6 @@ struct SendReviewEditorView: View {
         _ccText = State(initialValue: sendReview.cc.joined(separator: ", "))
         _subjectText = State(initialValue: sendReview.subject ?? "")
         _bodyText = State(initialValue: sendReview.body)
-        _attachments = State(initialValue: sendReview.attachments)
     }
 
     private func isEditable(_ fieldName: String) -> Bool {
@@ -316,11 +314,12 @@ struct SendReviewEditorView: View {
         .padding(.top, 10)
     }
 
-    /// The attachments as one quiet inline line: each name with its remove ✕,
-    /// then "+ Add" when the sidecar can write attachments back.
+    /// Any attachments the agent's call already carries, DISPLAY-ONLY — the gate
+    /// shows exactly what leaves, but attachment editing is deliberately not a
+    /// feature (the message text and envelope are what the user proofreads).
     private var attachmentsCluster: some View {
         HStack(spacing: 9) {
-            ForEach(attachments) { attachment in
+            ForEach(sendReview.attachments) { attachment in
                 HStack(spacing: 4) {
                     Image(systemName: "paperclip")
                         .font(.system(size: 8.5, weight: .semibold))
@@ -332,50 +331,9 @@ struct SendReviewEditorView: View {
                         .truncationMode(.middle)
                         .frame(maxWidth: 130)
                         .help(attachment.path ?? attachment.name)
-                    if isEditable("attachments") {
-                        Button {
-                            attachments.removeAll { $0.id == attachment.id }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 7, weight: .bold))
-                                .foregroundStyle(Color(white: 0.5))
-                                .contentShape(Rectangle().inset(by: -4))
-                        }
-                        .buttonStyle(.plain)
-                        .sendReviewPointingHandCursor()
-                        .help("Remove this attachment")
-                    }
                 }
             }
-            if isEditable("attachments") {
-                Button(action: addAttachments) {
-                    Text("+ Add")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color(white: 0.62))
-                        .contentShape(Rectangle().inset(by: -4))
-                }
-                .buttonStyle(.plain)
-                .sendReviewPointingHandCursor()
-                .help("Attach a file")
-            }
         }
-    }
-
-    private func addAttachments() {
-        let openPanel = NSOpenPanel()
-        openPanel.canChooseFiles = true
-        openPanel.canChooseDirectories = false
-        openPanel.allowsMultipleSelection = true
-        openPanel.message = "Choose files to attach"
-        guard openPanel.runModal() == .OK else { return }
-        let addedAttachments = openPanel.urls.map { fileUrl in
-            BrowserSubagentSendReviewAttachment(
-                name: fileUrl.lastPathComponent, path: fileUrl.path
-            )
-        }
-        // Immutable-style append: new array, de-duped by path.
-        let existingIds = Set(attachments.map(\.id))
-        attachments = attachments + addedAttachments.filter { !existingIds.contains($0.id) }
     }
 
     private var closeButton: some View {
@@ -410,13 +368,6 @@ struct SendReviewEditorView: View {
         if isEditable("cc") { editedDraft["cc"] = parseRecipients(ccText) }
         if isEditable("subject") { editedDraft["subject"] = subjectText }
         if isEditable("body") { editedDraft["body"] = bodyText }
-        if isEditable("attachments") {
-            editedDraft["attachments"] = attachments.map { attachment -> [String: Any] in
-                var entry: [String: Any] = ["name": attachment.name]
-                if let path = attachment.path { entry["path"] = path }
-                return entry
-            }
-        }
         return editedDraft.isEmpty ? nil : editedDraft
     }
 }
