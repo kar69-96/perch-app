@@ -7,9 +7,10 @@
 //   • `connectedIntegrations` — services the user has already wired up: Composio
 //     toolkits (from the capability manifest) and enabled native apps (Word/Excel/
 //     Numbers, from EnabledIntegrationsStore).
-//   • `connectableIntegrations` — everything in the curated catalog not yet
-//     connected (and, for Composio, only when Composio can actually run a connect),
-//     shown in the "+" dropdown.
+//   • `connectableIntegrations` — everything not yet connected, shown in the "+"
+//     dropdown: the curated catalog PLUS the manifest's full connectable catalog
+//     (every app Composio can authorize) — and only when Composio can actually
+//     run a connect.
 //
 //  Selecting a service from the dropdown runs the SAME connect side effect as the
 //  proactive offer — it reuses the injected `ServiceConnecting` (ServiceConnectManager):
@@ -62,12 +63,15 @@ final class ActiveIntegrationsStore: ObservableObject {
         manifestReader.currentState().composioAvailable
     }
 
-    /// Catalog entries not yet connected, eligible to connect, sorted by display
-    /// name for the dropdown. A Composio service is only offered when Composio can
-    /// actually run a connect (has a key and isn't disabled).
+    /// Every service not yet connected and eligible to connect, sorted by display
+    /// name for the dropdown: the curated catalog's entries PLUS the manifest's
+    /// full connectable catalog (every app Composio can authorize, written by the
+    /// sidecar). A Composio service is only offered when Composio can actually run
+    /// a connect (has a key and isn't disabled). On a pre-v7 manifest the second
+    /// list is empty and this degrades to the curated catalog exactly as before.
     var connectableIntegrations: [ServiceCatalogEntry] {
         let manifestState = manifestReader.currentState()
-        return catalog.entries
+        let curatedConnectable = catalog.entries
             .filter { entry in
                 guard !isConnected(entry, manifestState: manifestState) else { return false }
                 switch entry.kind {
@@ -79,6 +83,21 @@ final class ActiveIntegrationsStore: ObservableObject {
                     return false
                 }
             }
+
+        // The rest of Composio's catalog: everything the curated list doesn't
+        // already cover and the user hasn't connected. Curated entries win because
+        // they carry richer metadata (brand icons, capability hints, match hosts).
+        let curatedSlugs = Set(catalog.entries.map { $0.toolkitSlug.lowercased() })
+        let uncuratedConnectable: [ServiceCatalogEntry] = manifestState.composioAvailable
+            ? manifestState.connectableToolkits
+                .filter { toolkit in
+                    !curatedSlugs.contains(toolkit.slug)
+                        && !manifestState.connectedToolkitSlugs.contains(toolkit.slug)
+                }
+                .map(Self.catalogEntry(forConnectableToolkit:))
+            : []
+
+        return (curatedConnectable + uncuratedConnectable)
             .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
     }
 
@@ -89,10 +108,31 @@ final class ActiveIntegrationsStore: ObservableObject {
     /// the Home tab can call it on appear and after each connect outcome.
     func refresh() {
         let manifestState = manifestReader.currentState()
-        connectedIntegrations = catalog.entries.filter {
+        let curatedConnected = catalog.entries.filter {
             // Composio services only — native apps are excluded from the strip.
             $0.kind == .composio && isConnected($0, manifestState: manifestState)
         }
+
+        // Connected toolkits the curated catalog has never heard of (connected via
+        // the agent's offer flow or the full-catalog picker) still get a chip —
+        // named from the manifest's connectable catalog when it knows the app,
+        // humanized from the slug otherwise.
+        let curatedSlugs = Set(catalog.entries.map { $0.toolkitSlug.lowercased() })
+        let connectableToolkitsBySlug = Dictionary(
+            manifestState.connectableToolkits.map { ($0.slug, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let uncuratedConnected: [ServiceCatalogEntry] = manifestState.connectedToolkitSlugs
+            .filter { !curatedSlugs.contains($0) }
+            .sorted()
+            .map { slug in
+                if let connectableToolkit = connectableToolkitsBySlug[slug] {
+                    return Self.catalogEntry(forConnectableToolkit: connectableToolkit)
+                }
+                return catalog.composioEntry(forToolkitSlug: slug)
+            }
+
+        connectedIntegrations = curatedConnected + uncuratedConnected
     }
 
     /// Pull this install's manifest from the Worker (`GET /composio/manifest`,
@@ -154,6 +194,21 @@ final class ActiveIntegrationsStore: ObservableObject {
     }
 
     // MARK: - Helpers
+
+    /// A `ServiceCatalogEntry` synthesized from one manifest connectable-toolkit
+    /// entry, so an app outside the curated catalog can still be listed, connected
+    /// (`toolkitSlug` is a real `--connect` target), and rendered with a chip.
+    static func catalogEntry(
+        forConnectableToolkit connectableToolkit: ComposioConnectableToolkit
+    ) -> ServiceCatalogEntry {
+        ServiceCatalogEntry(
+            displayName: connectableToolkit.displayName,
+            toolkitSlug: connectableToolkit.slug,
+            kind: .composio,
+            matchHosts: [],
+            capabilityHint: "so Perch can finish your task"
+        )
+    }
 
     private func isConnected(
         _ entry: ServiceCatalogEntry, manifestState: ComposioManifestState

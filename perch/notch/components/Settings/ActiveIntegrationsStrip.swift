@@ -132,19 +132,36 @@ private struct IntegrationIcon: View {
 
     static func logoURL(for entry: ServiceCatalogEntry) -> URL? {
         let slug = entry.toolkitSlug.lowercased()
+        let manifestState = ComposioManifestReader.shared.currentState()
 
         // Prefer logo directly from Composio (via the sidecar manifest). This gives
         // high-quality, mutually exclusive icons for every connected toolkit without
         // hardcoding or falling back to generic favicons.
-        let manifestLogos = ComposioManifestReader.standard().currentState().toolkitLogos
-        if let urlString = manifestLogos[slug], let url = URL(string: urlString) {
+        if let urlString = manifestState.toolkitLogos[slug], let url = URL(string: urlString) {
             return url
         }
 
         if let overrideURLString = brandLogoOverrideURLStrings[entry.toolkitSlug] {
             return URL(string: overrideURLString)
         }
-        return faviconURL(forHost: entry.matchHosts.first)
+
+        // The manifest's full connectable catalog carries a logo for most apps —
+        // this is what gives the ~1000 uncurated picker entries a real icon.
+        if let urlString = manifestState.connectableToolkitLogos[slug],
+           let url = URL(string: urlString) {
+            return url
+        }
+
+        if let hostFaviconURL = faviconURL(forHost: entry.matchHosts.first) {
+            return hostFaviconURL
+        }
+
+        // Last resort for a Composio app with no match host (uncurated entries):
+        // Composio's logo CDN serves an icon for any toolkit slug.
+        if entry.kind == .composio {
+            return URL(string: "https://logos.composio.dev/api/\(slug)")
+        }
+        return nil
     }
 
     static let brandLogoOverrideURLStrings: [String: String] = [
