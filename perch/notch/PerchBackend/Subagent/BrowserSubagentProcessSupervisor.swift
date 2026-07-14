@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Launches and owns the Python browser subagent sidecar process.
@@ -34,11 +35,60 @@ final class BrowserSubagentProcessSupervisor {
     /// Info.plist key holding the unix socket path the sidecar should bind.
     private static let socketPathInfoKey = "BrowserSubagentSocketPath"
 
-    // The IPC socket lives under <repo>/support/ipc — Perch keeps all on-disk
-    // state in the repo, never in ~/Library/Application Support. The repo path is
-    // short enough that the socket path stays well under the macOS sun_path limit.
-    private static let defaultSocketPath = PerchSupportPaths.directory("ipc")
-        .appendingPathComponent("subagent.sock").path
+    // The IPC socket lives under <repo>/support/ipc — Perch keeps all on-disk state in
+    // the repo, never in ~/Library/Application Support.
+    //
+    // EXCEPT when that path cannot physically be bound. A unix socket path must fit in
+    // sockaddr_un.sun_path (104 bytes on Darwin, NUL included) — a hard kernel limit, not
+    // a convention. This used to be waved off with "the repo path is short enough", which
+    // held only for the checkout the author happened to have: a /new-feature worktree adds
+    // ~25 characters (`dev/features/<slug>-app/`) and pushes it over. The sidecar then
+    // dies at startup with `OSError: AF_UNIX path too long` and the agent silently never
+    // comes up — no connect card, no run, just nothing.
+    //
+    // So: prefer the in-repo socket, and fall back ONLY when it does not fit. The fallback
+    // is derived from the preferred path, so it is stable across launches (the sidecar is
+    // handed it via `--socket`, and a stale socket file is still found and cleaned) and
+    // unique per checkout (two worktrees never collide on one socket). It lives in the
+    // user's PRIVATE temp dir (0700), not world-writable /tmp, so no other local user can
+    // squat the path and impersonate the sidecar.
+    //
+    // Only the socket relocates. All real state stays in <repo>/support — the sidecar is
+    // told where that is explicitly (PERCH_SUPPORT_DIRECTORY, set in `launch()` below), so
+    // moving the socket cannot move the state. A socket is an endpoint, not state.
+    private static let defaultSocketPath = socketPath(
+        preferring: PerchSupportPaths.directory("ipc")
+            .appendingPathComponent("subagent.sock").path
+    )
+
+    /// The longest path `bind(2)` will accept for a unix socket, NUL terminator included.
+    private static let maxUnixSocketPathBytes = MemoryLayout.size(
+        ofValue: sockaddr_un().sun_path
+    )
+
+    /// `preferred` when the kernel can bind it; otherwise a short, stable stand-in.
+    static func socketPath(preferring preferred: String) -> String {
+        if fitsInUnixSocketPath(preferred) { return preferred }
+
+        // Name the fallback after the path we WANTED, so it is deterministic per checkout.
+        let digest = SHA256.hash(data: Data(preferred.utf8))
+        let fingerprint = digest.prefix(6).map { String(format: "%02x", $0) }.joined()
+        let fallback = FileManager.default.temporaryDirectory
+            .appendingPathComponent("perch-\(fingerprint).sock").path
+
+        guard fitsInUnixSocketPath(fallback) else {
+            // Nothing sane left to try: the user's temp dir is itself pathological. Return
+            // the preferred path and let the IPC client's socketPathTooLong error name the
+            // real problem, rather than binding something surprising.
+            return preferred
+        }
+        return fallback
+    }
+
+    /// Whether `path` fits in `sockaddr_un.sun_path` (bytes + NUL).
+    static func fitsInUnixSocketPath(_ path: String) -> Bool {
+        path.utf8.count + 1 <= maxUnixSocketPathBytes
+    }
 
     /// How long to wait for the sidecar's IPC socket. A COLD spawn is not a few
     /// seconds: after an app update/rebuild, run.sh rebuilds the sidecar venv
@@ -108,9 +158,14 @@ final class BrowserSubagentProcessSupervisor {
         // Honor an explicit Info.plist override ONLY when it does not point into
         // ~/Library/Application Support — Perch keeps all state in <repo>/support,
         // so a stale Application-Support socket path falls through to the default.
+        //
+        // The override goes through the same length guard as the default: an operator
+        // pointing at a long checkout must not be able to configure an unbindable socket
+        // (the failure — sidecar dies at startup, agent silently never comes up — is far
+        // too quiet to hand someone as the price of a typo).
         if let configuredSocketPath,
            !configuredSocketPath.contains("Library/Application Support") {
-            self.socketPath = configuredSocketPath
+            self.socketPath = Self.socketPath(preferring: configuredSocketPath)
         } else {
             self.socketPath = Self.defaultSocketPath
         }

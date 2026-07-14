@@ -17,6 +17,16 @@ enum NotchAlertCopyLimits {
     static let buttonLabelMaxCharacters = 28
 }
 
+// MARK: - Auto-open subject
+
+/// The next meeting the notch may open itself for. Just an identity and a start
+/// time — the auto-open decision needs nothing else, and the alert's copy comes
+/// from the evaluator.
+struct UpcomingMeeting: Equatable, Sendable {
+    let id: String
+    let start: Date
+}
+
 // MARK: - Ingestion candidate
 
 struct NotchAlertCandidate: Codable, Equatable, Sendable {

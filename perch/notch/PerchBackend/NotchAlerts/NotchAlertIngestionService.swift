@@ -24,26 +24,26 @@ final class NotchAlertIngestionService {
     /// Hard cap for calendar/eventkit candidates — only near-term starts are notch-worthy.
     private static let maxCalendarAlertLeadMinutes = 20
     private static let upcomingEventWindowMinutes = maxCalendarAlertLeadMinutes
-    /// When a calendar event is this close, it owns the poll — no email dilution.
-    private static let urgentMeetingWindowMinutes = maxCalendarAlertLeadMinutes
+    /// A meeting that JUST started still counts. Without this the alert would be dropped
+    /// at the exact moment the notch auto-opens for the start (see
+    /// NotchAlertAutoOpenScheduler) — and being two minutes late is when the nudge is
+    /// worth most. Kept small so a long-running meeting doesn't nag.
+    static let startedGraceMinutes = 5
 
     private let coordinator: NotchAlertCoordinator
     private let dataService: DashboardDataService
     private let manifestReader: ComposioManifestReader
-    private let focusMonitor: SystemFocusStatusMonitor
 
     private var pollTask: Task<Void, Never>?
 
     init(
         coordinator: NotchAlertCoordinator,
         dataService: DashboardDataService = .shared,
-        manifestReader: ComposioManifestReader = .standard(),
-        focusMonitor: SystemFocusStatusMonitor
+        manifestReader: ComposioManifestReader = .standard()
     ) {
         self.coordinator = coordinator
         self.dataService = dataService
         self.manifestReader = manifestReader
-        self.focusMonitor = focusMonitor
     }
 
     func start() {
@@ -64,13 +64,22 @@ final class NotchAlertIngestionService {
         pollTask = nil
     }
 
+    /// Focus deliberately does NOT gate this. A focused user is not interrupted — the
+    /// notch never opens itself (NotchAlertAutoOpenScheduler enforces that) — but the
+    /// alert is still evaluated and held, so it is already there when they open the
+    /// notch, and it can fire the instant Focus ends.
     func pollOnce() async {
-        guard !focusMonitor.isFocusActive else { return }
-
         let candidates = await gatherCandidates()
         guard !candidates.isEmpty else { return }
 
         await coordinator.ingestAndEvaluate(candidates: candidates)
+    }
+
+    /// The next meeting the notch may open itself for — local EventKit only, so this is
+    /// free to call on a short timer (the auto-open scheduler ticks every 30s).
+    func nearestUpcomingMeeting() async -> UpcomingMeeting? {
+        guard let event = await nearestRelevantEvent() else { return nil }
+        return UpcomingMeeting(id: event.id, start: event.start)
     }
 
     private func gatherCandidates() async -> [NotchAlertCandidate] {
@@ -139,8 +148,8 @@ final class NotchAlertIngestionService {
         }
     }
 
-    /// Calendar items must start within the hard lead window; email/other providers
-    /// still go through the agent evaluator.
+    /// Calendar items must start within the hard lead window (or have just started);
+    /// email/other providers still go through the agent evaluator.
     private func passesUrgencyGate(_ candidate: NotchAlertCandidate) -> Bool {
         let calendarProviders: Set<String> = ["eventkit", "calendar"]
         guard calendarProviders.contains(candidate.provider) else { return true }
@@ -149,17 +158,26 @@ final class NotchAlertIngestionService {
               let startDate = ISO8601DateFormatter().date(from: timestamp)
         else { return false }
 
-        let minutesUntilStart = startDate.timeIntervalSinceNow / 60.0
-        return minutesUntilStart >= 0
+        return isWithinAlertWindow(startDate)
+    }
+
+    /// One window, used by every calendar gate here: from `startedGrace` minutes AFTER a
+    /// meeting began, back out to `maxCalendarAlertLead` minutes BEFORE it does.
+    private func isWithinAlertWindow(_ meetingStart: Date) -> Bool {
+        let minutesUntilStart = meetingStart.timeIntervalSinceNow / 60.0
+        return minutesUntilStart >= -Double(Self.startedGraceMinutes)
             && minutesUntilStart <= Double(Self.maxCalendarAlertLeadMinutes)
     }
 
-    private func nativeEventKitCandidates() async -> [NotchAlertCandidate] {
+    /// The one event both the candidate builder and the auto-open scheduler care about:
+    /// the nearest non-all-day event inside the lead window (or one that just started).
+    /// Single source of truth — two copies of this filter would drift.
+    private func nearestRelevantEvent() async -> EventModel? {
         // Passive consumer: only surface calendar alerts when access is already
         // granted. Requesting here would pop the system calendar prompt at launch.
         // The proper place to ask is onboarding (or the Calendar view / Settings),
         // so when access is undetermined or denied we simply produce no candidates.
-        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return [] }
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return nil }
 
         let calendarManager = CalendarManager.shared
         await calendarManager.updateCurrentDate(Date.now)
@@ -169,7 +187,19 @@ final class NotchAlertIngestionService {
             byAdding: .minute,
             value: Self.upcomingEventWindowMinutes,
             to: now
-        ) else { return [] }
+        ) else { return nil }
+        let windowStart = now.addingTimeInterval(-Double(Self.startedGraceMinutes) * 60)
+
+        return calendarManager.events
+            .filter { event in
+                event.start >= windowStart && event.start <= windowEnd && !event.isAllDay
+            }
+            .sorted(by: { $0.start < $1.start })
+            .first
+    }
+
+    private func nativeEventKitCandidates() async -> [NotchAlertCandidate] {
+        guard let nearestUpcomingEvent = await nearestRelevantEvent() else { return [] }
 
         let eventStartTimeFormatter: DateFormatter = {
             let formatter = DateFormatter()
@@ -177,14 +207,6 @@ final class NotchAlertIngestionService {
             formatter.dateStyle = .none
             return formatter
         }()
-
-        let upcomingEvents = calendarManager.events
-            .filter { event in
-                event.start >= now && event.start <= windowEnd && !event.isAllDay
-            }
-            .sorted(by: { $0.start < $1.start })
-
-        guard let nearestUpcomingEvent = upcomingEvents.first else { return [] }
 
         return [nearestUpcomingEvent].map { event in
                 let startTimeLabel = eventStartTimeFormatter.string(from: event.start)
@@ -210,8 +232,6 @@ final class NotchAlertIngestionService {
               let startDate = ISO8601DateFormatter().date(from: timestamp)
         else { return false }
 
-        let minutesUntilStart = startDate.timeIntervalSinceNow / 60.0
-        return minutesUntilStart >= 0
-            && minutesUntilStart <= Double(Self.urgentMeetingWindowMinutes)
+        return isWithinAlertWindow(startDate)
     }
 }

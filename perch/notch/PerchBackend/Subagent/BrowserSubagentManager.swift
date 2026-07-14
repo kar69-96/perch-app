@@ -69,6 +69,29 @@ final class BrowserSubagentManager: ObservableObject {
                 steps: ["Starting", "Connecting Gmail", "Working", "Finishing"],
                 state: .completing, foregroundApp: "com.apple.mail"
             ),
+            // A run paused at the FINAL send-review gate: the compact preview card
+            // with Send / Don't send and the expandable review editor, inspectable
+            // with no sidecar.
+            .previewMock(
+                id: "sa_demo0005", task: "Email the venue about Friday",
+                steps: ["Starting", "Working", "Waiting to send"],
+                state: .working,
+                sendReview: PendingBrowserSubagentSendReview(
+                    id: "rev_preview1",
+                    subagentId: "sa_demo0005",
+                    channel: "email",
+                    appSlug: "gmail",
+                    actionSlug: "GMAIL_SEND_EMAIL",
+                    fromAddress: "you@gmail.com",
+                    to: ["events@fogline.example"],
+                    subject: "Availability for Friday evening — party of 12",
+                    body: "Hi there,\n\nI'm checking whether Fogline has availability this Friday from 7pm for a group of 12. We'd need a semi-private area if possible — happy to put down a deposit.\n\nCould you let me know what options and minimums look like?\n\nThanks!",
+                    cc: [],
+                    bcc: [],
+                    attachments: [],
+                    editableFields: ["to", "subject", "body", "cc", "bcc"]
+                )
+            ),
             // A run that FINISHED holding a hard output: the state that keeps its card
             // on the stage with an "Open Google Doc" button until the user opens it or
             // closes the notch. Last, so the tab lands on it the way a real completion
@@ -289,6 +312,31 @@ final class BrowserSubagentManager: ObservableObject {
         )
     }
 
+    /// Forwards a run's answer to its final send-review gate. `editedDraft` carries
+    /// the user's edits (only fields the review declared editable — the sidecar
+    /// writes them back into the outbound call before it sends); pass nil to send
+    /// the draft exactly as previewed. A disapproval declines the send and the
+    /// sidecar abandons the task rather than routing around the "no".
+    func respondToSendReview(
+        subagentId: String, approved: Bool, editedDraft: [String: Any]? = nil
+    ) async {
+        guard let activeRun = run(for: subagentId),
+              let sendReview = activeRun.pendingSendReview else { return }
+        activeRun.setPendingSendReview(nil)
+        var params: [String: Any] = [
+            "subagentId": subagentId,
+            "reviewId": sendReview.id,
+            "approved": approved,
+        ]
+        if approved, let editedDraft {
+            params["draft"] = editedDraft
+        }
+        _ = try? await ipcClient.sendRequest(
+            method: BrowserSubagentRequestMethod.sendReview,
+            params: params
+        )
+    }
+
     /// Adjusts one run's live preview frame rate (collapsed = low, expanded = high).
     func setPreviewQuality(subagentId: String, targetFps: Double) async {
         _ = try? await ipcClient.sendRequest(
@@ -486,6 +534,20 @@ final class BrowserSubagentManager: ObservableObject {
             // real progress from a hang — they become the live line under the run's orb.
             activeRun.recordProgress(description)
             PerchRunLog.append(activeRun.runDocument, .state, "\(family): \(description)")
+
+        case let .sendReviewRequest(subagentId, review):
+            guard let activeRun = run(for: subagentId) else { return }
+            PerchRunLog.append(
+                activeRun.runDocument, .action,
+                "send-review gate: \(review.channel) via \(review.appSlug) to \(review.destinationDisplay)"
+            )
+            activeRun.setPendingSendReview(review)
+            // The preview card renders only inside the OPEN notch, on the asking
+            // agent's stage — get the user's attention the same way the connect
+            // gate does, or the run blocks invisibly until they happen to look.
+            NotificationCenter.default.post(
+                name: .perchAgentAttentionRequired, object: NotchViews.agents
+            )
 
         case let .loginGate(subagentId, message):
             guard let activeRun = run(for: subagentId) else { return }

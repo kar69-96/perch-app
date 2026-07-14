@@ -91,6 +91,26 @@ enum PerchFreshInstallDetector {
         // In-place Sparkle update: the binary changed but the user already onboarded.
         if isPendingUpdate { return }
 
+        // A repo/dev build is NEVER a fresh download — it is a developer rebuild, and it
+        // must keep its dogfood state. This reset exists to make a freshly *downloaded*
+        // release look fresh to a real user; applying it to a checkout only destroys the
+        // dogfooder's own onboarding and permission flags.
+        //
+        // It fired constantly, because the fingerprint is PATH-based while the state plist
+        // and UserDefaults are per-BUNDLE-ID and therefore shared across every checkout of
+        // a flavor. Each worktree builds to its own DerivedData path
+        // (`dev/features/<slug>-app/...` vs `dev/app/...`), so merely previewing a feature
+        // worktree — or switching back to dev/app afterwards — read as "new location ⇒
+        // fresh download" and wiped the preferences domain. Onboarding then reappeared on
+        // every such preview, and PerchDevBootstrap's re-marking raced this wipe rather
+        // than reliably surviving it.
+        //
+        // clearInstallIdentity() below already carries exactly this exemption. The
+        // preferences clear needs it for the same reason, or the two disagree about what
+        // a "fresh install" is: the identity survives a worktree switch while the flags
+        // that say the user finished onboarding do not.
+        if PerchSupportPaths.repoRootURL != nil { return }
+
         // Exact same install relaunched: path AND creation date match → keep state.
         if storedFingerprint == currentFingerprint { return }
 

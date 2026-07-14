@@ -63,6 +63,12 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
     @Published private(set) var subagentState: BrowserSubagentState = .spawning
     @Published private(set) var latestFrame: NSImage?
     @Published private(set) var pendingConfirmation: PendingBrowserSubagentConfirmation?
+    /// Set while the sidecar is paused at the FINAL send-review gate: it is about
+    /// to deliver a message to an external person (email / chat) and holds the
+    /// exact draft for the user to preview, edit, and approve or refuse. Nothing
+    /// sends until this is answered. The Agents-tab stage renders the compact
+    /// preview card; the review editor window edits the draft in full.
+    @Published private(set) var pendingSendReview: PendingBrowserSubagentSendReview?
     /// Set while the sidecar holds a headful Chrome window open for the user to sign
     /// into their accounts. The preview panel shows this and a "Done logging in"
     /// button that resolves the gate.
@@ -143,11 +149,14 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
     }
 
     /// True while this run is paused waiting on the user — to approve a gated action,
-    /// or to connect an app the task needs (`connect_app`). Both are the "needs you"
-    /// state: the sidecar is blocked until the user answers. Drives the amber
-    /// treatment in the notch's agent UI (orb glow, pager dot, page auto-select).
+    /// to review an outbound message at the final send gate, or to connect an app the
+    /// task needs (`connect_app`). All are the "needs you" state: the sidecar is
+    /// blocked until the user answers. Drives the amber treatment in the notch's
+    /// agent UI (orb glow, pager dot, page auto-select).
     var needsUserConfirmation: Bool {
-        pendingConfirmation != nil || pendingConnectionRequest != nil
+        pendingConfirmation != nil
+            || pendingSendReview != nil
+            || pendingConnectionRequest != nil
     }
 
     /// True when this run produced a HARD OUTPUT the user can open — a document, a
@@ -249,6 +258,13 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
         }
     }
 
+    func setPendingSendReview(_ sendReview: PendingBrowserSubagentSendReview?) {
+        pendingSendReview = sendReview
+        if sendReview != nil {
+            appendStep("Waiting to send")
+        }
+    }
+
     func setPendingLoginGateMessage(_ message: String?) {
         pendingLoginGateMessage = message
     }
@@ -304,7 +320,8 @@ extension BrowserSubagentRun {
         steps stepLabels: [String],
         state: BrowserSubagentState,
         foregroundApp: String? = nil,
-        deliverable: (url: String, label: String)? = nil
+        deliverable: (url: String, label: String)? = nil,
+        sendReview: PendingBrowserSubagentSendReview? = nil
     ) -> BrowserSubagentRun {
         let run = BrowserSubagentRun(id: id, taskDescription: task, runDocument: nil)
         run.steps = stepLabels.map { AgentStep(label: $0) }
@@ -314,6 +331,7 @@ extension BrowserSubagentRun {
             run.finalUrl = URL(string: deliverable.url)
             run.deliverableLabel = deliverable.label
         }
+        run.pendingSendReview = sendReview
         return run
     }
 }
