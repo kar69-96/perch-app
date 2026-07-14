@@ -71,4 +71,9 @@ extension Notification.Name {
     /// the page that can actually answer it (a connect request → `.agents`, where
     /// it renders on the asking agent's stage). Defaults to `.home` when omitted.
     static let perchAgentAttentionRequired = Notification.Name("perchAgentAttentionRequired")
+
+    /// A meeting is 15 minutes away, or starting right now, and the notch should open
+    /// itself to show its alert. Posted by `NotchAlertAutoOpenScheduler`, which has
+    /// already cleared it against macOS Focus — a focused user is never interrupted.
+    static let perchNotchAlertAutoOpen = Notification.Name("perchNotchAlertAutoOpen")
 }

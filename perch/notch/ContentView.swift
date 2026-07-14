@@ -294,11 +294,27 @@ struct ContentView: View {
                             vm.open()
                         }
                     }
+                    // Focus turning off does NOT need to re-evaluate anything here: the
+                    // alert was kept through Focus (it just never opened the notch), and
+                    // NotchAlertAutoOpenScheduler is watching the same flag — a meeting
+                    // still inside its auto-open window opens the notch immediately.
                     .onChange(of: companionManager.systemFocusStatusMonitor.isFocusActive) { _, isFocusActive in
-                        if isFocusActive {
-                            companionManager.notchAlertCoordinator.clearCurrentAlertForSystemFocus()
-                        } else {
+                        if !isFocusActive {
                             companionManager.notchAlertCoordinator.refreshPresentation()
+                        }
+                    }
+                    // A meeting is 15 minutes out, or starting now: the notch opens
+                    // itself so the alert is seen without being asked for. Never fires
+                    // during Focus (the scheduler gates that), and never steals a notch
+                    // the user is typing into.
+                    .onReceive(
+                        NotificationCenter.default.publisher(for: .perchNotchAlertAutoOpen)
+                    ) { _ in
+                        guard !textInput.isActive else { return }
+                        coordinator.currentView = .home
+                        guard vm.notchState == .closed else { return }
+                        withAnimation(animationSpring) {
+                            vm.open()
                         }
                     }
                     .onHover { hovering in

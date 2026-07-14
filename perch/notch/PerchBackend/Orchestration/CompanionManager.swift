@@ -355,7 +355,9 @@ final class CompanionManager: ObservableObject {
         }
     )
 
-    /// Reads macOS Focus / Do Not Disturb — notch alerts are suppressed while focused.
+    /// Reads macOS Focus / Do Not Disturb. It gates ONE thing: whether the notch may
+    /// open itself. A focused user is never interrupted, but the alert is still
+    /// evaluated and waiting when they open the notch.
     let systemFocusStatusMonitor = SystemFocusStatusMonitor()
 
     private let dismissedNotchAlertsStore = DismissedNotchAlertsStore.standard()
@@ -368,8 +370,23 @@ final class CompanionManager: ObservableObject {
 
 
     private lazy var notchAlertIngestionService = NotchAlertIngestionService(
-        coordinator: notchAlertCoordinator,
-        focusMonitor: systemFocusStatusMonitor
+        coordinator: notchAlertCoordinator
+    )
+
+    /// Opens the notch by itself 15 minutes before a meeting and again at its start —
+    /// unless macOS Focus is on, in which case a due moment waits and fires the instant
+    /// Focus ends.
+    private lazy var notchAlertAutoOpenScheduler = NotchAlertAutoOpenScheduler(
+        focusMonitor: systemFocusStatusMonitor,
+        nearestMeeting: { [weak self] in
+            await self?.notchAlertIngestionService.nearestUpcomingMeeting()
+        },
+        ensureAlertReady: { [weak self] in
+            await self?.notchAlertIngestionService.pollOnce()
+        },
+        openNotch: {
+            NotificationCenter.default.post(name: .perchNotchAlertAutoOpen, object: nil)
+        }
     )
 
     /// Shares a persisted workflow playbook by slug: uploads it to the Worker
@@ -591,9 +608,6 @@ final class CompanionManager: ObservableObject {
         notchAlertCoordinator.isVoiceActive = { [weak self] in
             self?.voiceState != .idle
         }
-        notchAlertCoordinator.isFocusActive = { [weak self] in
-            self?.systemFocusStatusMonitor.isFocusActive == true
-        }
     }
 
     func start() {
@@ -618,6 +632,7 @@ final class CompanionManager: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             self.systemFocusStatusMonitor.start()
             self.notchAlertIngestionService.start()
+            self.notchAlertAutoOpenScheduler.start()
         }
         // Eagerly touch the Claude API so its TLS warmup handshake completes
         // well before the onboarding demo fires at ~40s into the video.
@@ -760,6 +775,7 @@ final class CompanionManager: ObservableObject {
         clearAgentConfirmation()
         browserSubagentManager.shutdown()
         notchAlertIngestionService.stop()
+        notchAlertAutoOpenScheduler.stop()
         systemFocusStatusMonitor.stop()
         workflowScheduler.stop()
         accessibilityCheckTimer?.invalidate()
@@ -1079,10 +1095,12 @@ final class CompanionManager: ObservableObject {
 
         guard finishedOrWorkingRun.isTerminal else { return }
 
-        // Only a successful run speaks a wrap-up and is recorded in history.
+        // Only a successful run speaks a wrap-up; both outcomes land in the
+        // Agents-tab history (a failed row shows an ✕ instead of a ✓).
         if newState == .done {
             announceBackgroundTaskCompletion(for: finishedOrWorkingRun)
         } else if newState == .error {
+            recordFailedRunInHistory(finishedOrWorkingRun)
             // A failed task must read as CLOSED in conversation history too, or
             // the model keeps treating it as live and re-binds follow-ups to it.
             recordBackgroundTaskClosure(
@@ -1169,6 +1187,23 @@ final class CompanionManager: ObservableObject {
             resultSummary: backgroundTaskCompletionMessage(for: run),
             finalUrl: run.finalUrl,
             didSucceed: true,
+            deliverableLabel: run.deliverableLabel,
+            gradientSeed: run.gradientSeed,
+            shortTitle: AgentTitleService.shared.cachedTitle(for: run.taskDescription)
+        )
+    }
+
+    /// Appends one failed run to the Agents-tab history drawer, so failures show
+    /// up alongside successes (the history row renders an ✕ for these).
+    private func recordFailedRunInHistory(_ run: BrowserSubagentRun) {
+        let failureSummary = run.resultSummary?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        agentRunHistoryStore.recordRun(
+            taskDescription: run.taskDescription,
+            resultSummary: (failureSummary?.isEmpty == false)
+                ? failureSummary! : "The agent hit an error and stopped",
+            finalUrl: run.finalUrl,
+            didSucceed: false,
             deliverableLabel: run.deliverableLabel,
             gradientSeed: run.gradientSeed,
             shortTitle: AgentTitleService.shared.cachedTitle(for: run.taskDescription)

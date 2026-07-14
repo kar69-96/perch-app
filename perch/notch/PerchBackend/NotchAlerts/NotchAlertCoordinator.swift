@@ -6,6 +6,11 @@
 //  owns dismiss/snooze state, and exposes the single alert the open-notch UI
 //  renders. Modeled on ServiceConnectionOfferCoordinator.
 //
+//  macOS Focus / Do Not Disturb is NOT a gate here. A focused user must never be
+//  INTERRUPTED, but they should still find the alert waiting when they open the notch
+//  themselves — so Focus gates only whether the notch may open itself
+//  (NotchAlertAutoOpenScheduler), never whether the alert exists.
+//
 
 import Combine
 import Foundation
@@ -28,7 +33,6 @@ final class NotchAlertCoordinator: ObservableObject {
     var isNotchOpen: () -> Bool = { false }
     var isHigherPrioritySurfaceVisible: () -> Bool = { false }
     var isVoiceActive: () -> Bool = { false }
-    var isFocusActive: () -> Bool = { false }
 
     private let dismissedStore: DismissedNotchAlertsStore
     private let evaluator: NotchAlertEvaluating
@@ -44,7 +48,6 @@ final class NotchAlertCoordinator: ObservableObject {
     }
 
     func ingestAndEvaluate(candidates: [NotchAlertCandidate]) async {
-        guard !isFocusActive() else { return }
         guard !candidates.isEmpty else { return }
         // One alert at a time — ignore new candidates while something is showing.
         guard currentAlert == nil else { return }
@@ -79,12 +82,6 @@ final class NotchAlertCoordinator: ObservableObject {
         currentAlert = nil
     }
 
-    /// Hides the current alert without snoozing it — used when macOS Focus/DND
-    /// turns on so the same item can surface again after focus ends.
-    func clearCurrentAlertForSystemFocus() {
-        currentAlert = nil
-    }
-
     func handleActionCompleted() {
         dismissCurrentAlert()
     }
@@ -94,8 +91,7 @@ final class NotchAlertCoordinator: ObservableObject {
     }
 
     private var shouldBlockNewAlert: Bool {
-        isFocusActive()
-            || isVoiceActive()
+        isVoiceActive()
             || isHigherPrioritySurfaceVisible()
             || alertsShownThisSession >= Self.maxAlertsPerSession
     }
@@ -104,11 +100,12 @@ final class NotchAlertCoordinator: ObservableObject {
         if currentAlert?.alertId == alert.alertId { return }
         guard currentAlert == nil else { return }
         guard !shouldBlockNewAlert else {
-            NSLog("[NotchAlert] evaluated but blocked (focus/voice/surface/session cap)")
+            NSLog("[NotchAlert] evaluated but blocked (voice/surface/session cap)")
             return
         }
 
-        // Hold the alert even when the notch is closed — UI only renders once open.
+        // Hold the alert even when the notch is closed, and even during Focus — the UI
+        // renders it once the notch is open, however it got opened.
         currentAlert = alert
         alertsShownThisSession += 1
     }
