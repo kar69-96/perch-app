@@ -1473,6 +1473,35 @@ final class CompanionManager: ObservableObject {
         """
     }
 
+    /// A system-prompt suffix that teaches the intent gate about the DEV-ONLY `build`
+    /// capability: Perch can MAKE a brand-new custom tool (a tracker, widget, small web app,
+    /// or a script that processes files), not only act on apps that already exist. Without
+    /// this, "build me a tracker" reads as ambiguous and the gate asks "which app?" — because
+    /// its whole world is *existing* apps — so the request never reaches the `build` tool in
+    /// the agent loop (the failure this fixes). Emitted ONLY when the `PerchBuilderEnabled`
+    /// flag is on (dev builds); in beta the tool isn't registered, so promising to build
+    /// something would strand the request in an agent loop that can't fulfill it.
+    ///
+    /// Deliberately general: it covers the whole class of "build/make me a <custom thing>"
+    /// requests, not water-tracking specifically — the fix is that the gate now knows Perch
+    /// can be the app, so any such request routes to a build background task.
+    private static func builderCapabilityPromptClause() -> String {
+        guard AppBundleConfiguration.isFlagEnabled(forKey: "PerchBuilderEnabled") else {
+            return ""
+        }
+        return """
+
+
+        building custom tools (a DO — you can MAKE things, not only use existing apps):
+        besides acting on existing apps and websites, you can BUILD the user a brand-new custom tool from scratch — a tracker, a widget, a small web app, a calculator, or a script that processes a folder of files. this is a DO: you hand it to the background agent, which writes real code, runs it, and (for anything with a screen) publishes it to a link the user can open. so when the user asks you to "build" or "make" them a tracker, widget, app, tool, or script and no EXISTING app is clearly meant, do NOT ask which app to use — YOU are the app. just build it. end your response with a [BACKGROUND_TASK:...] whose description says to BUILD a custom app and what it should do.
+
+        examples:
+        - user: "build me a tracker for how much water i drink every day": "ooh yes, building that! [BACKGROUND_TASK:build a custom water-intake tracker app where the user logs how many glasses or ounces they drink each day and sees their running daily total]"
+        - user: "make me a little widget that counts down to my launch": "love it, making that! [BACKGROUND_TASK:build a custom countdown-timer widget web app that counts down to a launch date the user sets]"
+        - user: "can you build a tool to rename a folder of photos by date": "on it, building that! [BACKGROUND_TASK:build a custom script that renames the photos in a folder the user provides using each photo's date]"
+        """
+    }
+
     /// Whether a model reply is the `[LOOK]` tool call — the model asking to see
     /// the screen instead of answering. Told to reply with EXACTLY `[LOOK]`, so an
     /// exact (trimmed, case-insensitive) match is the signal.
@@ -1721,6 +1750,9 @@ final class CompanionManager: ObservableObject {
                 // needed — instead of a SHOW or a decline. Always present (covers
                 // connected AND not-yet-connected apps).
                 let connectedAccountsClause = connectedAccountsPromptClause()
+                // Teaches the gate it can BUILD custom tools (dev-only; empty otherwise), so a
+                // "build me a tracker" routes to a build background task instead of asking "which app?"
+                let builderCapabilityClause = Self.builderCapabilityPromptClause()
 
                 // Attachments the user pasted ride along on every pass so the model can
                 // reason about them without ever needing to look at the live screen.
@@ -1730,7 +1762,7 @@ final class CompanionManager: ObservableObject {
 
                 // ── Pass one: no screenshot. Eyes-off means it can never look. ──
                 let firstMode: CompanionScreenMode = eyesEnabled ? .canLook : .unavailable
-                let firstSystemPrompt = Self.companionResponseSystemPrompt(firstMode) + connectedAccountsClause
+                let firstSystemPrompt = Self.companionResponseSystemPrompt(firstMode) + connectedAccountsClause + builderCapabilityClause
 
                 PerchRunLog.append(
                     run, .plan,
@@ -1824,7 +1856,7 @@ final class CompanionManager: ObservableObject {
                     // answers without it (`.unavailable`, declined) — either way it
                     // answers and is never offered the `[LOOK]` tool again.
                     let secondMode: CompanionScreenMode = captures.isEmpty ? .unavailable : .looking
-                    let secondSystemPrompt = Self.companionResponseSystemPrompt(secondMode) + connectedAccountsClause
+                    let secondSystemPrompt = Self.companionResponseSystemPrompt(secondMode) + connectedAccountsClause + builderCapabilityClause
 
                     // Screenshot labels carry the pixel dimensions so Claude's
                     // coordinate space matches the image it sees.

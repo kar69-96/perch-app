@@ -272,6 +272,13 @@ final class BrowserSubagentProcessSupervisor {
         // from the prompt, so a beta user's machine never runs model-written code.
         if Self.isBuilderEnabled {
             environment["PERCH_BUILDER_ENABLED"] = "1"
+            // In a DEV build the coding subagent's model runs on the developer's own Claude
+            // subscription (via the logged-in `claude` CLI's Keychain token) instead of spending
+            // OpenRouter credit — so dev can iterate freely. This ONLY moves the builder
+            // subagent's model; the main agent still uses the ONE policy through the Worker. The
+            // signed release strips PerchBuilderEnabled entirely, so this is never set in beta,
+            // where the builder would fall back to the OpenRouter/Worker provider anyway.
+            environment["BUILDER_MODEL_PROVIDER"] = "claude_cli"
         }
 
         process.environment = environment
