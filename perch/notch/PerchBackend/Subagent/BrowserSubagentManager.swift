@@ -1,4 +1,5 @@
 import AppKit
+import Defaults
 import SwiftUI
 
 /// Owns the browser subagent lifecycle on the app side.
@@ -213,6 +214,15 @@ final class BrowserSubagentManager: ObservableObject {
                 .filter { $0.kind == .composio }
                 .map { $0.toolkitSlug }
 
+            // The music player the user chose in onboarding (Settings → media
+            // controller). The `music` sidecar tool defaults to this when a "play
+            // music" task doesn't name an app, so "play some jazz" uses THEIR player,
+            // not a hardcoded one. Mapped to the tool's app vocabulary ("spotify" /
+            // "music"); for the ambiguous "Now Playing"/none choices we fall back to
+            // whichever player is actually playing right now, and send "" (no
+            // preference → the tool's own default) when even that is unknown.
+            let preferredMusicApp = Self.preferredMusicAppIdentifier()
+
             // The login gate is no longer requested up front: it fires reactively in
             // the sidecar only when a step hits a real auth wall mid-run.
             let result = try await ipcClient.sendRequest(
@@ -223,6 +233,7 @@ final class BrowserSubagentManager: ObservableObject {
                     "focusedApp": focusedApplicationName,
                     "focusedAppBundleIdentifier": focusedApplicationBundleIdentifier,
                     "connectableToolkits": connectableToolkitSlugs,
+                    "preferredMusicApp": preferredMusicApp,
                     // The current Daily Dashboard widgets, so a dashboard EDIT task can
                     // name the target widget by id ("my news widget" → a concrete id).
                     // Always embedded (it's small); only consulted if the planner routes
@@ -257,6 +268,33 @@ final class BrowserSubagentManager: ObservableObject {
             PerchRunLog.append(runDocument, .error, "subagent FAILED to start: \(error)")
             print("⚠️ Browser subagent failed to start: \(error)")
             return nil
+        }
+    }
+
+    /// The user's chosen music player, in the `music` sidecar tool's app vocabulary
+    /// ("spotify" / "music"), or "" when there is no clear preference (the tool then uses
+    /// its own default). Source of truth is the onboarding/Settings media-controller pick
+    /// (`Defaults[.mediaController]`); the ambiguous "Now Playing"/none choices resolve to
+    /// whichever supported player is actually playing right now, if any.
+    private static func preferredMusicAppIdentifier() -> String {
+        switch Defaults[.mediaController] {
+        case .spotify:
+            return "spotify"
+        case .appleMusic:
+            return "music"
+        // "Now Playing"/none/YouTube Music are not players the `music` tool can drive
+        // directly (it scripts Spotify or Music.app only), so resolve to whichever
+        // supported player is actually playing right now, else send no preference and
+        // let the tool fall back to its own default.
+        case .nowPlaying, .none, .youtubeMusic:
+            let activeBundleIdentifier = MusicManager.shared.bundleIdentifier ?? ""
+            if activeBundleIdentifier.contains("com.spotify.client") {
+                return "spotify"
+            }
+            if activeBundleIdentifier.contains("com.apple.Music") {
+                return "music"
+            }
+            return ""
         }
     }
 
