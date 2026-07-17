@@ -535,6 +535,16 @@ final class BrowserSubagentManager: ObservableObject {
             activeRun.recordProgress(description)
             PerchRunLog.append(activeRun.runDocument, .state, "\(family): \(description)")
 
+        case let .assistantText(subagentId, turnIndex, text, final):
+            guard let activeRun = run(for: subagentId) else { return }
+            // Live model text, streamed as the turn generates. Deliberately NOT logged
+            // per event (it fires many times a second while text streams); the turn's
+            // complete text is what the run document needs, so only `final` is logged.
+            activeRun.updateLiveAssistantText(turnIndex: turnIndex, text: text, final: final)
+            if final {
+                PerchRunLog.append(activeRun.runDocument, .state, "assistant: \(text)")
+            }
+
         case let .sendReviewRequest(subagentId, review):
             guard let activeRun = run(for: subagentId) else { return }
             PerchRunLog.append(

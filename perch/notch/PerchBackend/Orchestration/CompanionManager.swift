@@ -1725,20 +1725,19 @@ final class CompanionManager: ObservableObject {
         }
 
         // Render the exchange as bubbles: the user's message, then an empty
-        // streaming assistant bubble whose "thinking" dots cover the 0.25s delay
-        // plus the vision-gate and first-token latency.
+        // streaming assistant bubble whose "thinking" dots cover the first-token latency.
         appendTypedUserMessage(text: effectiveTranscript, thumbnails: attachments.map(\.thumbnail))
         beginTypedAssistantStreamingMessage()
 
-        // Give the panel a beat to disappear before the screenshot is captured
-        // so it doesn't end up in the image Perch reasons about.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.sendTranscriptToClaudeWithScreenshot(
-                transcript: effectiveTranscript,
-                inputKind: "typed",
-                userAttachmentImages: attachmentImages
-            )
-        }
+        // Sent immediately: pass one never captures the screen (a screenshot only
+        // happens if the model answers `[LOOK]`, seconds later, behind its own consent
+        // gate), so the old 0.25s "let the panel disappear before the screenshot"
+        // delay was a fixed cost on every turn that protected nothing.
+        sendTranscriptToClaudeWithScreenshot(
+            transcript: effectiveTranscript,
+            inputKind: "typed",
+            userAttachmentImages: attachmentImages
+        )
     }
 
     /// Captures a screenshot, sends it along with the transcript to Claude,

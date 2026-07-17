@@ -65,6 +65,11 @@ enum BrowserSubagentEventMethod {
     // "family"). A build can take minutes; without this the notch shows a spinner and the
     // user cannot tell progress from a hang.
     static let progress = "subagent.progress"
+    // The model's spoken/summary text for the CURRENT loop turn, streamed live as it
+    // generates (params carry "turnIndex", "text" — the turn's text accumulated so
+    // far, never a delta — and "final"). A new turnIndex means REPLACE what is shown.
+    // Pure telemetry: the run's real outcome still arrives only via done/error/needsInput.
+    static let assistantText = "subagent.assistantText"
     static let done = "subagent.done"
     static let error = "subagent.error"
     // The model needs a free-form answer from the user before it can finish (the
@@ -138,6 +143,10 @@ enum BrowserSubagentEvent {
     // One human-readable step inside a long-running tool ("Wrote convert.py", "Live at …").
     // Shown live under the run's orb in the Agents tab.
     case progress(subagentId: String, family: String, description: String)
+    // The model's live narration/summary text for one loop turn, streamed as it
+    // generates. `text` is the turn's text accumulated so far (never a delta), so
+    // handling it is a simple replace; `turnIndex` says which turn it belongs to.
+    case assistantText(subagentId: String, turnIndex: Int, text: String, final: Bool)
     case done(subagentId: String, handoffWindowReady: Bool, finalUrl: String?, resultSummary: String?, deliverableLabel: String?)
     case error(subagentId: String, message: String)
     // The task needs a free-form answer from the user (ask_user). The app speaks the
@@ -208,6 +217,18 @@ enum BrowserSubagentEvent {
                 subagentId: subagentId,
                 family: params["family"] as? String ?? "",
                 description: description
+            )
+
+        case BrowserSubagentEventMethod.assistantText:
+            // An empty accumulated text is meaningless to render — skip it. `turnIndex`
+            // defaults to 0 for tolerance, and `final` to false, mirroring the
+            // decode-what-you-can posture of the other optional params here.
+            guard let text = params["text"] as? String, !text.isEmpty else { return nil }
+            return .assistantText(
+                subagentId: subagentId,
+                turnIndex: params["turnIndex"] as? Int ?? 0,
+                text: text,
+                final: params["final"] as? Bool ?? false
             )
 
         case BrowserSubagentEventMethod.done:

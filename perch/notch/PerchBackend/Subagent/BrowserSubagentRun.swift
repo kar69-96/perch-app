@@ -89,6 +89,15 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
     /// paired with `finalUrl` so the Agents-tab card can label the deliverable link.
     @Published private(set) var deliverableLabel: String?
 
+    /// The model's in-progress text for the CURRENT loop turn, streamed live from the
+    /// sidecar as it generates (`subagent.assistantText`). Replaced wholesale on every
+    /// event — the sidecar sends accumulated text, never deltas. `nil` until the first
+    /// turn produces text.
+    @Published private(set) var liveAssistantText: String?
+    /// Which model turn `liveAssistantText` belongs to; a new index means the text
+    /// restarted for the next turn.
+    private(set) var liveAssistantTextTurnIndex = -1
+
     /// True while the user is hovering THIS run's top-right swarm triangle. The
     /// cursor overlay (which polls the mouse, so it works regardless of window key
     /// state) drives this; this run's preview panel observes it to expand into the
@@ -218,6 +227,23 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
     /// "Working" and the user cannot tell progress from a hang.
     func recordProgress(_ description: String) {
         appendStep(description)
+    }
+
+    /// Updates the model's live in-progress text for the current loop turn, from the
+    /// sidecar's `subagent.assistantText` event. The text arrives ACCUMULATED (never a
+    /// delta) so this is a plain replace; a new `turnIndex` starts the next turn's text.
+    /// When a turn's text is `final`, it also lands in the status thread as a step, so
+    /// the narration persists after the live line moves on.
+    func updateLiveAssistantText(turnIndex: Int, text: String, final: Bool) {
+        liveAssistantTextTurnIndex = turnIndex
+        if final {
+            // The finished turn's text becomes a durable step; the live line clears so
+            // a LATER tool step is never shadowed by this turn's stale narration.
+            liveAssistantText = nil
+            appendStep(text)
+        } else {
+            liveAssistantText = text
+        }
     }
 
     func update(state: BrowserSubagentState) {

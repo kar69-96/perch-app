@@ -75,19 +75,27 @@ struct NotchChatTranscriptView: View {
                 measuredBubbleStackHeight = newHeight
             }
             // Keep the newest bubble in view as messages arrive and as the streaming
-            // reply grows.
+            // reply grows. A NEW bubble scrolls in animated; the streaming reply's
+            // per-chunk growth pins to the bottom WITHOUT animation — chunks arrive
+            // every few tens of milliseconds, and stacking a 0.2s eased scroll on
+            // each one kept the transcript in a permanent catch-up animation that
+            // made streaming itself feel laggy.
             .onChange(of: companionManager.typedChatMessages.last?.id) { _, _ in
-                scrollToBottom(using: scrollProxy)
+                scrollToBottom(using: scrollProxy, animated: true)
             }
             .onChange(of: companionManager.typedChatMessages.last?.text) { _, _ in
-                scrollToBottom(using: scrollProxy)
+                scrollToBottom(using: scrollProxy, animated: false)
             }
         }
     }
 
-    private func scrollToBottom(using scrollProxy: ScrollViewProxy) {
+    private func scrollToBottom(using scrollProxy: ScrollViewProxy, animated: Bool) {
         guard let lastMessageID = companionManager.typedChatMessages.last?.id else { return }
-        withAnimation(.easeOut(duration: 0.2)) {
+        if animated {
+            withAnimation(.easeOut(duration: 0.2)) {
+                scrollProxy.scrollTo(lastMessageID, anchor: .bottom)
+            }
+        } else {
             scrollProxy.scrollTo(lastMessageID, anchor: .bottom)
         }
     }
