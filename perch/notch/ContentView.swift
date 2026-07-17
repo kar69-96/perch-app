@@ -371,6 +371,19 @@ struct ContentView: View {
                             )
                         }
                     }
+                    // Voice activation must surface the listening bar no matter
+                    // which page the notch is open to (agents, shelf, settings…).
+                    // The voice live activity only renders on the CLOSED notch
+                    // (`isVoiceActivityVisible`), so collapse an open notch the
+                    // moment a voice session starts — from any trigger, not just
+                    // the push-to-talk hotkey.
+                    .onChange(of: companionManager.voiceState) { oldState, newState in
+                        if oldState == .idle && newState != .idle && vm.notchState == .open {
+                            withAnimation(animationSpring) {
+                                vm.close()
+                            }
+                        }
+                    }
                     .onChange(of: vm.isBatteryPopoverActive) {
                         if !vm.isBatteryPopoverActive && !isHovering && vm.notchState == .open && !SharingStateManager.shared.preventNotchClose {
                             hoverTask?.cancel()
@@ -745,6 +758,10 @@ struct ContentView: View {
         // (typing, buttons). Don't let a stray tap on it expand the notch to the
         // full dashboard size and tear the composer down.
         if textInput.isActive { return }
+        // Same for the voice listening bar: while a voice session is active the
+        // closed notch IS the listening UI — a hover or stray tap must not
+        // expand the notch over it.
+        if companionManager.voiceState != .idle { return }
         // The open/close haptic is fired centrally from `.onChange(of: vm.notchState)`,
         // so it covers this path too without an explicit toggle here.
         withAnimation(animationSpring) {

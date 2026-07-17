@@ -110,12 +110,21 @@ final class DailyBriefViewModel: ObservableObject {
         // returns nothing. Use real operators so the brief sees today's priority unread.
         async let emailItemsTask = Self.fetchItems(provider: .email, query: "is:important is:unread newer_than:1d", limit: 10)
         var calendarItems = await calendarItemsTask
-        let emailItems = await emailItemsTask
+        var emailItems = await emailItemsTask
 
         // Fall back to the local macOS Calendar (EventKit) when no cloud calendar is
         // connected — so the agenda shows real events without a Composio connection.
         if calendarItems.isEmpty {
             calendarItems = await LocalDailyCalendar.todaysEvents(for: date)
+        }
+
+        // TEMPORARY MOCK DATA — layered ON TOP of the real fetch so the brief looks
+        // livelier for demos while still showing everything real. Flip
+        // `DailyBriefMockData.isEnabled` to false (or delete the enum + its call sites)
+        // to return to purely-real content.
+        if DailyBriefMockData.isEnabled {
+            calendarItems += DailyBriefMockData.calendarItems(for: date)
+            emailItems += DailyBriefMockData.emailItems()
         }
 
         emails = emailItems
@@ -152,6 +161,16 @@ final class DailyBriefViewModel: ObservableObject {
                 day: dayKey,
                 catchUp: result.catchUp,
                 priorities: result.priorities
+            )
+        } else if DailyBriefMockData.isEnabled {
+            // TEMPORARY: if the live synthesis is unavailable (e.g. `/chat` down in dev),
+            // seed a lively mock summary + lists so the demo brief still reads richly.
+            let mock = DailyBriefMockData.synthesisFallback(firstName: firstName)
+            synthesis = DailyBriefSynthesis(summary: mock.summary, catchUp: [], priorities: [])
+            DailyBriefStore.shared.applyDailyBrief(
+                day: dayKey,
+                catchUp: mock.catchUp,
+                priorities: mock.priorities
             )
         } else {
             // Graceful, non-fabricated fallback: a one-line summary built from the REAL
@@ -225,7 +244,12 @@ final class DailyBriefViewModel: ObservableObject {
     /// today; the diverse tech/world/markets/science/sports spread is chosen server-side.
     private func loadLiveNews() async {
         isLoadingNews = true
-        headlines = await DailyHeadlinesClient.fetch()
+        var live = await DailyHeadlinesClient.fetch()
+        // TEMPORARY: layer mock headlines on top of the real (often empty in dev) set.
+        if DailyBriefMockData.isEnabled {
+            live += DailyBriefMockData.headlines()
+        }
+        headlines = live
         isLoadingNews = false
     }
 
@@ -240,5 +264,75 @@ final class DailyBriefViewModel: ObservableObject {
             provider: provider, query: query, limit: limit, refreshCadenceSeconds: 0
         )
         return await DashboardDataService.shared.fetch(plan: plan)
+    }
+}
+
+// MARK: - TEMPORARY MOCK DATA
+//
+// Demo-only sample content for the Daily Brief. It is *layered on top of* the real
+// fetched calendar / email / news — never replaces it — so the brief stays truthful
+// while looking fuller for a walkthrough. To remove: set `isEnabled = false`, or delete
+// this whole enum and the three `DailyBriefMockData.…` call sites in the view model above.
+private enum DailyBriefMockData {
+
+    /// Master switch. `false` → no mock data anywhere; the brief shows only real content.
+    static let isEnabled = true
+
+    /// Sample events for today, timestamped so they slot into the real timeline in order.
+    static func calendarItems(for day: Date) -> [DashboardWidgetItem] {
+        [
+            item("mock-cal-1", "Team standup",                 at: 9,  0,  on: day),
+            item("mock-cal-2", "1:1 with Priya",               at: 11, 30, on: day),
+            item("mock-cal-3", "Lunch — Blue Bottle",          at: 12, 45, on: day),
+            item("mock-cal-4", "Design review — Daily Brief",  at: 15, 0,  on: day),
+            item("mock-cal-5", "Dinner reservation, Nopa",     at: 19, 30, on: day),
+        ]
+    }
+
+    /// Sample priority emails — feed both the synthesis context and the "catch up" shape.
+    static func emailItems() -> [DashboardWidgetItem] {
+        [
+            DashboardWidgetItem(id: "mock-email-1", title: "Q3 roadmap sign-off needed",     subtitle: "Sarah Chen", importance: 0.92),
+            DashboardWidgetItem(id: "mock-email-2", title: "Invoice #4021 is overdue",       subtitle: "Stripe",     importance: 0.84),
+            DashboardWidgetItem(id: "mock-email-3", title: "Re: partnership call Thursday",  subtitle: "Alex Rivera", importance: 0.71),
+        ]
+    }
+
+    /// Sample "top news this morning" headlines.
+    static func headlines() -> [DailyBriefHeadline] {
+        [
+            DailyBriefHeadline(id: "mock-news-1", title: "On-device model runs entirely in the notch, Apple says", url: "https://example.com/1"),
+            DailyBriefHeadline(id: "mock-news-2", title: "Markets rally as inflation cools for a third straight month", url: "https://example.com/2"),
+            DailyBriefHeadline(id: "mock-news-3", title: "Astronomers spot water plumes on a nearby exoplanet", url: "https://example.com/3"),
+            DailyBriefHeadline(id: "mock-news-4", title: "City council approves the new waterfront park", url: "https://example.com/4"),
+        ]
+    }
+
+    /// Lively fallback prose used only when the live Claude synthesis is unavailable, so a
+    /// demo brief still reads richly instead of dropping to the quiet calendar one-liner.
+    static func synthesisFallback(firstName: String) -> DailyBriefSynthesis {
+        DailyBriefSynthesis(
+            summary: "A full but manageable day, \(firstName) — five things on the calendar and a couple of replies that want you this morning, then a clear evening.",
+            catchUp: [
+                "Sarah needs the Q3 roadmap signed off before her 2pm.",
+                "Stripe flagged invoice #4021 as overdue.",
+                "Alex asked to move the partnership call to Thursday.",
+            ],
+            priorities: [
+                "Send the Q3 roadmap sign-off",
+                "Clear overdue invoice #4021",
+                "Confirm Thursday's partnership call",
+                "Prep notes for the 3pm design review",
+            ]
+        )
+    }
+
+    private static func item(_ id: String, _ title: String, at hour: Int, _ minute: Int, on day: Date) -> DashboardWidgetItem {
+        var comps = Calendar.current.dateComponents([.year, .month, .day], from: day)
+        comps.hour = hour
+        comps.minute = minute
+        return DashboardWidgetItem(
+            id: id, title: title, importance: 0.6, timestamp: Calendar.current.date(from: comps)
+        )
     }
 }

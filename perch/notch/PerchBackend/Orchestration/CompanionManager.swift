@@ -1399,6 +1399,34 @@ final class CompanionManager: ObservableObject {
     /// Replaces the old split voice/text-only prompts, which forked the whole turn
     /// into two different brains and let a "no screen" decision silently strip the
     /// model's ability to act (send Slack, connect an app, etc.).
+    /// The concrete "now" block for the companion brain — the Swift mirror of the
+    /// backend agent loop's `build_current_datetime_context()` (decision.py). The
+    /// model has no clock of its own, so without this every time/date question
+    /// ("what time is it", "what's today's date") gets a dodge or a hallucinated
+    /// answer, and relative dates in emitted tasks can't be grounded. Built fresh
+    /// on every prompt construction; `now` is injectable for deterministic tests.
+    /// English locale is pinned because the surrounding prompt is English.
+    static func currentDateTimeClause(now: Date = Date()) -> String {
+        let locale = Locale(identifier: "en_US_POSIX")
+        let calendar = Calendar(identifier: .gregorian)
+
+        func format(_ pattern: String, _ date: Date) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.calendar = calendar
+            formatter.timeZone = TimeZone.current
+            formatter.dateFormat = pattern
+            return formatter.string(from: date)
+        }
+
+        let spokenNow = format("EEEE, MMMM d, yyyy 'at' h:mm a", now)
+        let isoNow = format("yyyy-MM-dd HH:mm zzz", now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
+        return """
+        current date & time: \(spokenNow) (\(isoNow)). today is \(format("EEEE yyyy-MM-dd", now)); tomorrow is \(format("EEEE yyyy-MM-dd", tomorrow)). this is the user's local clock — trust it over anything else. when they ask the time, date, or day, answer directly from it (that's a SHOW — never a background task and never a reason to look at the screen). when a task you emit involves a relative date or time ("tomorrow", "next monday", "in 30 minutes"), resolve it against this clock and put the concrete date in the task description.
+        """
+    }
+
     private static func companionResponseSystemPrompt(_ mode: CompanionScreenMode) -> String {
         let screenClause: String
         switch mode {
@@ -1449,6 +1477,8 @@ final class CompanionManager: ObservableObject {
 
         return """
         you're perch, a friendly always-on companion that lives in the user's menu bar. the user just spoke to you via push-to-talk or typed to you. your reply will be spoken aloud via text-to-speech, so write the way you'd actually talk. this is an ongoing conversation — you remember everything they've said before.
+
+        \(currentDateTimeClause())
 
         \(screenClause)
 

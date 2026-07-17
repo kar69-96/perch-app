@@ -888,14 +888,6 @@ private struct AgentHistoryRow: View {
                     Text(Self.timeAgo(record.completedAt))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(Color(white: 0.5))
-                    // The result text is noise for a successful run with a
-                    // deliverable — surface it only when it matters (failures).
-                    if !record.didSucceed, !record.resultSummary.isEmpty {
-                        Text(record.resultSummary)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Color(white: 0.5))
-                            .lineLimit(1)
-                    }
                 }
             }
             Spacer(minLength: 8)
@@ -1140,31 +1132,36 @@ private struct ExpandingPillButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
+            HStack(spacing: 0) {
+                // Fixed icon slot the exact size of the collapsed pill, so the
+                // icon never re-centers — it just rides the pill's left edge as
+                // the capsule stretches open.
                 Image(systemName: icon)
                     .font(.system(size: iconSize, weight: .bold))
-                if isHovered {
-                    Text(label)
-                        .font(.system(size: 11, weight: .semibold))
-                        .fixedSize()
-                        .transition(
-                            .opacity.combined(with: .move(edge: .leading))
-                                .combined(with: .scale(scale: 0.8, anchor: .leading))
-                        )
-                }
+                    .frame(width: height, height: height)
+                // The label is always laid out at full width but clipped to
+                // zero; hovering animates the clip window open so the letters
+                // are uncovered in reading order instead of fading in whole.
+                Text(label)
+                    .font(.system(size: 11, weight: .semibold))
+                    .fixedSize()
+                    .frame(width: isHovered ? nil : 0, alignment: .leading)
+                    .clipped()
+                    .opacity(isHovered ? 1 : 0)
+                    .padding(.trailing, isHovered ? 12 : 0)
             }
             .foregroundStyle(labelColor)
-            .padding(.horizontal, isHovered ? 12 : 0)
-            .frame(minWidth: height)
             .frame(height: height)
             .background(Capsule().fill(fill))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            // `.smooth` — a spring with zero bounce: the pill settles at its
-            // open width instead of overshooting and wobbling back.
-            withAnimation(.smooth(duration: 0.22)) {
+            // Opening gets a touch of spring overshoot so the reveal feels
+            // physical; closing is a plain settle — a bounce there would
+            // squash the label into negative width.
+            withAnimation(hovering ? .spring(duration: 0.32, bounce: 0.18)
+                                   : .smooth(duration: 0.22)) {
                 isHovered = hovering
             }
         }

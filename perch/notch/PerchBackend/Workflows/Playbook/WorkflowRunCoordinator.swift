@@ -325,7 +325,7 @@ final class WorkflowRunCoordinator: ObservableObject {
             resumePassiveCapture()
             state = .idle
         case .failed(let reason):
-            finish(withFailure: reason)
+            finish(withFailure: reason, playbook: playbook)
         case .done(let summary):
             finish(withSuccess: summary, playbook: playbook)
         }
@@ -360,8 +360,22 @@ final class WorkflowRunCoordinator: ObservableObject {
         WorkflowDebugLog.log("coordinator: finished — \(summary)")
     }
 
-    private func finish(withFailure message: String) {
+    /// `playbook` is nil for failures before a playbook existed (empty
+    /// demonstration, synthesis error) — those never became a run, so only
+    /// failures of an actual playbook execution land in the Agents-tab
+    /// history (as an ✕ row). Scheduled re-runs are skipped for the same
+    /// reason as successes: an hourly schedule must not pile up a card per run.
+    private func finish(withFailure message: String, playbook: WorkflowPlaybook? = nil) {
         resumePassiveCapture()
+        if let playbook, currentRunOrigin != .schedule {
+            agentRunHistoryStore?.recordRun(
+                taskDescription: playbook.title,
+                resultSummary: message,
+                finalUrl: nil,
+                didSucceed: false,
+                workflowPlaybookSlug: playbook.slug
+            )
+        }
         state = .failed(message: message)
         WorkflowDebugLog.log("coordinator: failed — \(message)")
         scheduleReturnToIdle()
