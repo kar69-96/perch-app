@@ -54,11 +54,13 @@ enum MediaControllerType: String, CaseIterable, Identifiable, Defaults.Serializa
 
     var id: String { self.rawValue }
 
-    /// The sources a user can actually choose during onboarding-style
-    /// selection. `.none` is an internal "not yet connected" sentinel (drives
-    /// the Connect Music prompt) and must never appear there as a source.
+    /// The sources a user can choose during onboarding-style selection —
+    /// only the first-class integrations (Spotify / Apple Music). Now Playing
+    /// and YouTube Music remain available in Settings but are not offered when
+    /// first connecting. `.none` is an internal "not yet connected" sentinel
+    /// (drives the Connect Music prompt) and must never appear as a source.
     static var selectableCases: [MediaControllerType] {
-        allCases.filter { $0 != .none }
+        [.spotify, .appleMusic]
     }
 
     /// User-facing label. `.none` reads as a disconnect option in Settings.

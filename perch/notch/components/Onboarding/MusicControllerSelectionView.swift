@@ -15,20 +15,17 @@ struct MusicControllerSelectionView: View {
     @Default(.mediaController) var mediaController
     
     private var availableMediaControllers: [MediaControllerType] {
-        if MusicManager.shared.isNowPlayingDeprecated {
-            return MediaControllerType.selectableCases.filter { $0 != .nowPlaying }
-        } else {
-            return MediaControllerType.selectableCases
-        }
+        MediaControllerType.selectableCases
     }
-    
-    // Pre-select a real source so Continue always connects something. When
-    // nothing is connected yet (`.none`), fall back to the platform default
+
+    // Pre-select a real source so Continue always connects something. When the
+    // stored controller isn't one of the offered sources (not yet connected, or
+    // a legacy source like Now Playing), fall back to the first offered option
     // rather than leaving the list with no highlighted option.
     @State private var selectedMediaController: MediaControllerType =
-        Defaults[.mediaController] == .none
-            ? (MusicManager.shared.isNowPlayingDeprecated ? .appleMusic : .nowPlaying)
-            : Defaults[.mediaController]
+        MediaControllerType.selectableCases.contains(Defaults[.mediaController])
+            ? Defaults[.mediaController]
+            : MediaControllerType.selectableCases[0]
     
     var body: some View {
         VStack(spacing: 20) {
@@ -101,12 +98,6 @@ struct ControllerOptionView: View {
                 Text(controller.description)
                     .font(.subheadline)
                     .foregroundColor(.secondary)
-                
-                if controller == .youtubeMusic, let url = URL(string: "https://github.com/pear-devs/pear-desktop") {
-                    Link("View on GitHub: pear-devs/pear-desktop", destination: url)
-                        .font(.subheadline)
-                        .padding(.top, 2)
-                }
             }
             
             Spacer()

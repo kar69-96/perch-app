@@ -377,8 +377,20 @@ struct ContentView: View {
                     // (`isVoiceActivityVisible`), so collapse an open notch the
                     // moment a voice session starts — from any trigger, not just
                     // the push-to-talk hotkey.
-                    .onChange(of: companionManager.voiceState) { oldState, newState in
-                        if oldState == .idle && newState != .idle && vm.notchState == .open {
+                    .onChange(of: companionManager.voiceState) { _, newState in
+                        if newState != .idle && vm.notchState == .open {
+                            withAnimation(animationSpring) {
+                                vm.close()
+                            }
+                        }
+                    }
+                    // The typed-input composer is likewise a closed-notch surface:
+                    // rendered into an open notch it replaces the header/tabs inside
+                    // the full open frame. Collapse an open notch the moment the
+                    // composer activates — from any trigger, not just the
+                    // double-Control hotkey — so the normal chat UI shows.
+                    .onChange(of: textInput.isActive) { _, isActive in
+                        if isActive && vm.notchState == .open {
                             withAnimation(animationSpring) {
                                 vm.close()
                             }
