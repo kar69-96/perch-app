@@ -558,7 +558,10 @@ private struct AgentLiveStageView: View {
             }
             .foregroundStyle(DS.Colors.success)
         } else {
-            Text(run.steps.last?.label ?? run.subagentState.displayName)
+            // While a model turn's text is still streaming in, show it live; once the
+            // turn finishes it lands in `steps` and the live line clears, so this
+            // naturally falls back to the newest durable step.
+            Text(run.liveAssistantText ?? run.steps.last?.label ?? run.subagentState.displayName)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(Color(white: 0.55))
                 .lineLimit(1)
