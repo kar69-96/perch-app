@@ -154,15 +154,19 @@ final class SpotifyAdMuteMonitor: ObservableObject {
         let observation = SpotifyAdMutePolicy.Observation(
             isAd: isAd,
             volume: snapshot.volume,
+            adIdentity: isAd ? snapshot.track.id : nil,
             now: Date()
         )
         let decision = policy.decide(state: state, observation: observation)
         state = decision.state
-        await apply(decision.action)
+        // An ad still playing at the moment we restore means the cap fired, not
+        // the ad ending — the two are worth telling apart in the log, because
+        // only one of them is the feature working as intended.
+        await apply(decision.action, forcedByTimeout: observation.isAd)
         syncPollingToState()
     }
 
-    private func apply(_ action: SpotifyAdMutePolicy.Action) async {
+    private func apply(_ action: SpotifyAdMutePolicy.Action, forcedByTimeout: Bool) async {
         switch action {
         case .none:
             return
@@ -175,7 +179,14 @@ final class SpotifyAdMuteMonitor: ObservableObject {
         case let .restore(volume):
             await setSpotifyVolume(volume)
             Defaults[.spotifyAdPendingRestoreVolume] = nil
-            perchDebugLog("🎧 Spotify ad-mute: ad over, restored volume \(volume).")
+            if forcedByTimeout {
+                perchDebugLog(
+                    "🎧 Spotify ad-mute: FAIL-SAFE — one ad held the mute past "
+                    + "\(Int(policy.maxMuteDuration))s, force-restored volume \(volume) while it was still playing."
+                )
+            } else {
+                perchDebugLog("🎧 Spotify ad-mute: ad over, restored volume \(volume).")
+            }
         }
     }
 
@@ -217,7 +228,7 @@ final class SpotifyAdMuteMonitor: ObservableObject {
     /// never get to run.
     private func restoreNowSynchronously() {
         stopPolling()
-        guard case let .muted(restoreVolume, _) = state else { return }
+        guard case let .muted(restoreVolume, _, _) = state else { return }
         state = .idle
         guard Self.isSpotifyRunning else { return }  // Pending value stays on disk.
         Self.setSpotifyVolumeSynchronously(restoreVolume)

@@ -24,14 +24,18 @@ struct SpotifyAdMutePolicy {
 
     enum State: Equatable {
         case idle
-        /// We silenced Spotify and owe the user `restoreVolume` back.
-        case muted(restoreVolume: Int, since: Date)
+        /// We silenced Spotify and owe the user `restoreVolume` back. `since` is
+        /// when the CURRENT ad started, not when the break did — see `decide`.
+        case muted(restoreVolume: Int, since: Date, adIdentity: String?)
     }
 
     struct Observation: Equatable {
         let isAd: Bool
         /// Spotify's app volume, 0...100. Negative means the probe failed.
         let volume: Int
+        /// The ad's track id, so consecutive ads in one break can be told apart.
+        /// Nil when there is no ad or the id couldn't be read.
+        let adIdentity: String?
         let now: Date
     }
 
@@ -64,14 +68,37 @@ struct SpotifyAdMutePolicy {
             }
             return Decision(
                 action: .mute(restoring: observation.volume),
-                state: .muted(restoreVolume: observation.volume, since: observation.now)
+                state: .muted(
+                    restoreVolume: observation.volume,
+                    since: observation.now,
+                    adIdentity: observation.adIdentity
+                )
             )
 
-        case let .muted(restoreVolume, since):
+        case let .muted(restoreVolume, since, adIdentity):
             // The volume moved while we held it at zero — only the user could
             // have done that. Let go rather than stomping their choice later.
             if observation.volume != 0 {
                 return Decision(action: .none, state: .idle)
+            }
+
+            // Spotify plays two or three ads back to back. A new ad id means the
+            // break is still running normally, so the clock restarts and the cap
+            // measures THIS ad — a cap spanning the whole break would hand the
+            // volume back mid-ad, which is the one thing this must never do.
+            // Without an id there is nothing to compare, and the clock has to
+            // keep running or the fail-safe could never fire at all.
+            if observation.isAd,
+               let currentAdIdentity = observation.adIdentity,
+               currentAdIdentity != adIdentity {
+                return Decision(
+                    action: .none,
+                    state: .muted(
+                        restoreVolume: restoreVolume,
+                        since: observation.now,
+                        adIdentity: currentAdIdentity
+                    )
+                )
             }
 
             let heldTooLong = observation.now.timeIntervalSince(since) > maxMuteDuration
