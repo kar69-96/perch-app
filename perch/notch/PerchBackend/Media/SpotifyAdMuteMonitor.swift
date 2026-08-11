@@ -256,6 +256,10 @@ final class SpotifyAdMuteMonitor: ObservableObject {
               descriptor.numberOfItems >= 5
         else { return nil }
 
+        // Spotify's AppleScript dictionary documents `duration` as seconds and
+        // then returns milliseconds. `SpotifyController` divides by 1000 too,
+        // and the notch shows correct track times — trust the behavior, not the
+        // dictionary.
         let durationMilliseconds = descriptor.atIndex(4)?.doubleValue ?? 0
         return Probe(
             track: SpotifyTrackSnapshot(
