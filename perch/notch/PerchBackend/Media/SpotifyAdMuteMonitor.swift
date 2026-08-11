@@ -46,6 +46,10 @@ final class SpotifyAdMuteMonitor: ObservableObject {
     private var probeInFlight = false
     private var consecutiveFailures = 0
     private var isRunning = false
+    /// Ads are rare and the mute is silent by design, so without one positive
+    /// line there is no way to tell "watching, nothing to do" apart from
+    /// "never started". Logged once per session, not per probe.
+    private var hasLoggedFirstSuccessfulProbe = false
 
     // MARK: - Lifecycle
 
@@ -138,8 +142,17 @@ final class SpotifyAdMuteMonitor: ObservableObject {
         }
         consecutiveFailures = 0
 
+        let isAd = SpotifyAdDetector.isAd(snapshot.track)
+        if !hasLoggedFirstSuccessfulProbe {
+            hasLoggedFirstSuccessfulProbe = true
+            perchDebugLog(
+                "🎧 Spotify ad-mute: watching Spotify — volume \(snapshot.volume), "
+                + "current track is \(isAd ? "an ad" : "music")."
+            )
+        }
+
         let observation = SpotifyAdMutePolicy.Observation(
-            isAd: SpotifyAdDetector.isAd(snapshot.track),
+            isAd: isAd,
             volume: snapshot.volume,
             now: Date()
         )
