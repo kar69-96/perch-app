@@ -154,7 +154,15 @@ extension Defaults.Keys {
         "musicControlSlotLimit",
         default: MusicControlButton.defaultLayout.count
     )
-    
+
+    // MARK: Spotify ad mute
+    // Off by default: Premium users never hear an ad, and silently touching
+    // someone's volume is not a thing to opt them into.
+    static let muteSpotifyAds = Key<Bool>("muteSpotifyAds", default: false)
+    // The volume owed back while a mute is in flight. Written to disk BEFORE
+    // muting so a crash mid-ad can't cost the user their volume.
+    static let spotifyAdPendingRestoreVolume = Key<Int?>("spotifyAdPendingRestoreVolume", default: nil)
+
     // MARK: Battery
     static let showPowerStatusNotifications = Key<Bool>("showPowerStatusNotifications", default: true)
     static let showBatteryIndicator = Key<Bool>("showBatteryIndicator", default: true)
