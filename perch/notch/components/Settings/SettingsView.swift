@@ -697,6 +697,21 @@ struct Media: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section {
+                Defaults.Toggle(key: .muteSpotifyAds) {
+                    HStack {
+                        Text("Mute Spotify ads")
+                        customBadge(text: "Beta")
+                    }
+                }
+            } header: {
+                Text("Spotify")
+            } footer: {
+                Text("Silences Spotify — and only Spotify — while an audio ad plays, then puts your volume back. Ads inside podcast episodes can't be detected.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .accentColor(.effectiveAccent)
         .navigationTitle("Media")

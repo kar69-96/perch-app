@@ -360,6 +360,10 @@ final class CompanionManager: ObservableObject {
     /// evaluated and waiting when they open the notch.
     let systemFocusStatusMonitor = SystemFocusStatusMonitor()
 
+    /// Mutes Spotify while an ad plays, if the user turned that on. Independent
+    /// of the selected media source — it watches Spotify directly.
+    let spotifyAdMuteMonitor = SpotifyAdMuteMonitor()
+
     private let dismissedNotchAlertsStore = DismissedNotchAlertsStore.standard()
 
     /// Policy brain for agent-driven notch alerts shown in the open-notch home row.
@@ -641,6 +645,7 @@ final class CompanionManager: ObservableObject {
             try? await Task.sleep(for: .seconds(2))
             guard let self, !Task.isCancelled else { return }
             self.systemFocusStatusMonitor.start()
+            self.spotifyAdMuteMonitor.start()
             self.notchAlertIngestionService.start()
             self.notchAlertAutoOpenScheduler.start()
         }
@@ -787,6 +792,7 @@ final class CompanionManager: ObservableObject {
         notchAlertIngestionService.stop()
         notchAlertAutoOpenScheduler.stop()
         systemFocusStatusMonitor.stop()
+        spotifyAdMuteMonitor.stop()
         workflowScheduler.stop()
         accessibilityCheckTimer?.invalidate()
         accessibilityCheckTimer = nil
