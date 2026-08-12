@@ -28,8 +28,15 @@ final class SpotifyAdMuteMonitor: ObservableObject {
     private static let spotifyBundleIdentifier = "com.spotify.client"
     private static let playbackStateChanged = Notification.Name("com.spotify.client.PlaybackStateChanged")
 
-    /// While muted we also poll, because the notification that ends an ad is the
-    /// one we cannot afford to miss.
+    /// We poll the whole time Spotify is running, not just while muted.
+    ///
+    /// Spotify's `PlaybackStateChanged` notification is undocumented and, in
+    /// practice, does not always arrive — a live session sat through real ads
+    /// having probed exactly once, at launch, because nothing ever woke it
+    /// again. The notification is now only an optimization for instant
+    /// response; the timer is what makes the feature actually work.
+    private static let idlePollInterval: TimeInterval = 2.0
+    /// Tighter while muted, so the volume comes back promptly when music returns.
     private static let mutedPollInterval: TimeInterval = 1.0
 
     /// After this many consecutive AppleScript failures we stop probing until the
@@ -42,6 +49,10 @@ final class SpotifyAdMuteMonitor: ObservableObject {
 
     private var notificationObserver: NSObjectProtocol?
     private var pollTimer: Timer?
+    private var pollInterval: TimeInterval?
+    /// Last track we wrote a line for, so the log records each track change
+    /// once rather than every poll.
+    private var lastLoggedTrackIdentity: String?
     private var settingCancellable: AnyCancellable?
     private var probeInFlight = false
     private var consecutiveFailures = 0
@@ -90,6 +101,10 @@ final class SpotifyAdMuteMonitor: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in await self?.probe() }
         }
+        // The timer is the real driver — start it immediately, and keep it
+        // running even while Spotify is closed (the probe cheaply skips), so the
+        // feature revives on its own when Spotify comes back.
+        startPolling(every: Self.idlePollInterval)
         // Spotify may already be mid-ad when the setting is switched on.
         Task { @MainActor in await probe() }
     }
@@ -121,8 +136,9 @@ final class SpotifyAdMuteMonitor: ObservableObject {
         guard Self.isSpotifyRunning else {
             // Spotify quit. We can't hand the volume back now, but the pending
             // value is on disk and gets restored the next time it's running.
+            // The timer keeps running (this check is free) so the feature comes
+            // back by itself when Spotify does.
             state = .idle
-            stopPolling()
             return
         }
         // Notification storms (play/pause/seek) collapse into one in-flight probe.
@@ -148,6 +164,21 @@ final class SpotifyAdMuteMonitor: ObservableObject {
             perchDebugLog(
                 "🎧 Spotify ad-mute: watching Spotify — volume \(snapshot.volume), "
                 + "current track is \(isAd ? "an ad" : "music")."
+            )
+        }
+
+        // One line per track change, recording exactly what Spotify reported and
+        // how it was classified. This is what makes a missed ad diagnosable:
+        // without it, "an ad played and nothing happened" gives no way to tell a
+        // monitor that never looked from a detector that looked and said music.
+        let trackIdentity = snapshot.track.id ?? "<no id>"
+        if trackIdentity != lastLoggedTrackIdentity {
+            lastLoggedTrackIdentity = trackIdentity
+            perchDebugLog(
+                "🎧 Spotify ad-mute: track changed → \(isAd ? "AD" : "music") | "
+                + "id=\(trackIdentity) | artist=\"\(snapshot.track.artist)\" | "
+                + "album=\"\(snapshot.track.album)\" | \(Int(snapshot.track.duration))s | "
+                + "spotify volume \(snapshot.volume)"
             )
         }
 
@@ -203,23 +234,28 @@ final class SpotifyAdMuteMonitor: ObservableObject {
 
     private func syncPollingToState() {
         switch state {
-        case .idle: stopPolling()
-        case .muted: startPolling()
+        case .idle: startPolling(every: Self.idlePollInterval)
+        case .muted: startPolling(every: Self.mutedPollInterval)
         }
     }
 
-    private func startPolling() {
-        guard pollTimer == nil else { return }
-        let timer = Timer.scheduledTimer(withTimeInterval: Self.mutedPollInterval, repeats: true) { [weak self] _ in
+    /// Restarts the timer only when the cadence actually changes, so a poll that
+    /// finds nothing new doesn't reset the clock it is running on.
+    private func startPolling(every interval: TimeInterval) {
+        guard pollInterval != interval || pollTimer == nil else { return }
+        stopPolling()
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.probe() }
         }
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
+        pollInterval = interval
     }
 
     private func stopPolling() {
         pollTimer?.invalidate()
         pollTimer = nil
+        pollInterval = nil
     }
 
     // MARK: - Restoring out of band
