@@ -9,6 +9,33 @@ import Foundation
 import Combine
 import SwiftUI
 
+/// The one place Spotify's volume command lives, so everything that changes
+/// Spotify's volume — the media controller here and the ad-mute monitor — drives
+/// the SAME AppleScript instead of each writing its own.
+///
+/// `sound volume` is **Spotify's own slider** (0…100). It is not the system
+/// output device: that belongs to `VolumeManager`, and nothing in this file
+/// touches it.
+enum SpotifySoundVolumeScripting {
+
+    static func setVolume(_ volume: Int) async {
+        try? await AppleScriptHelper.executeVoid(script(setting: volume))
+    }
+
+    /// For app termination and other paths where an async hop may never run.
+    @discardableResult
+    static func setVolumeSynchronously(_ volume: Int) -> String? {
+        var error: NSDictionary?
+        NSAppleScript(source: script(setting: volume))?.executeAndReturnError(&error)
+        return error.map { "\($0)" }
+    }
+
+    private static func script(setting volume: Int) -> String {
+        let clamped = max(0, min(100, volume))
+        return "tell application \"Spotify\" to set sound volume to \(clamped)"
+    }
+}
+
 class SpotifyController: MediaControllerProtocol {
     func setFavorite(_ favorite: Bool) async {
         //Placeholder
@@ -87,7 +114,7 @@ class SpotifyController: MediaControllerProtocol {
     func setVolume(_ level: Double) async {
         let clampedLevel = max(0.0, min(1.0, level))
         let volumePercentage = Int(clampedLevel * 100)
-        await executeCommand("set sound volume to \(volumePercentage)")
+        await SpotifySoundVolumeScripting.setVolume(volumePercentage)
         try? await Task.sleep(for: commandUpdateDelay)
         await updatePlaybackInfo()
     }

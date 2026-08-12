@@ -174,18 +174,29 @@ final class SpotifyAdMuteMonitor: ObservableObject {
             // Persisted BEFORE the mute, so a crash between the two lines still
             // leaves a value to give back.
             Defaults[.spotifyAdPendingRestoreVolume] = restoring
+            let systemVolumeBeforeMute = Self.systemVolumePercent
             await setSpotifyVolume(0)
-            perchDebugLog("🎧 Spotify ad-mute: ad detected, muted (will restore \(restoring)).")
+            perchDebugLog(
+                "🎧 Spotify ad-mute: ad detected — set SPOTIFY volume \(restoring) → 0 "
+                + "(will restore \(restoring)). SYSTEM volume \(systemVolumeBeforeMute)% and untouched."
+            )
         case let .restore(volume):
             await setSpotifyVolume(volume)
             Defaults[.spotifyAdPendingRestoreVolume] = nil
+            // Read AFTER the restore: if we had muted the output device instead
+            // of Spotify, this would still say 0 here.
+            let systemVolumeAtRestore = Self.systemVolumePercent
             if forcedByTimeout {
                 perchDebugLog(
                     "🎧 Spotify ad-mute: FAIL-SAFE — one ad held the mute past "
-                    + "\(Int(policy.maxMuteDuration))s, force-restored volume \(volume) while it was still playing."
+                    + "\(Int(policy.maxMuteDuration))s, force-restored SPOTIFY volume \(volume) while it was "
+                    + "still playing. SYSTEM volume \(systemVolumeAtRestore)%."
                 )
             } else {
-                perchDebugLog("🎧 Spotify ad-mute: ad over, restored volume \(volume).")
+                perchDebugLog(
+                    "🎧 Spotify ad-mute: ad over — restored SPOTIFY volume to \(volume). "
+                    + "SYSTEM volume \(systemVolumeAtRestore)%."
+                )
             }
         }
     }
@@ -296,18 +307,23 @@ final class SpotifyAdMuteMonitor: ObservableObject {
         )
     }
 
+    /// Both go through the media controller's `SpotifySoundVolumeScripting`, so
+    /// there is exactly ONE command in the app that changes Spotify's volume.
     private func setSpotifyVolume(_ volume: Int) async {
-        let clamped = max(0, min(100, volume))
-        try? await AppleScriptHelper.executeVoid("tell application \"Spotify\" to set sound volume to \(clamped)")
+        await SpotifySoundVolumeScripting.setVolume(volume)
     }
 
     private static func setSpotifyVolumeSynchronously(_ volume: Int) {
-        let clamped = max(0, min(100, volume))
-        let script = NSAppleScript(source: "tell application \"Spotify\" to set sound volume to \(clamped)")
-        var error: NSDictionary?
-        script?.executeAndReturnError(&error)
-        if let error {
-            perchDebugLog("🎧 Spotify ad-mute: synchronous restore failed — \(error)")
+        if let failure = SpotifySoundVolumeScripting.setVolumeSynchronously(volume) {
+            perchDebugLog("🎧 Spotify ad-mute: synchronous restore failed — \(failure)")
         }
+    }
+
+    /// The macOS output-device volume, read in-process from `VolumeManager` (no
+    /// AppleScript, no Automation grant). Logged either side of every change we
+    /// make so "did it mute my computer or Spotify?" is answered by the record
+    /// rather than by reading the code.
+    private static var systemVolumePercent: Int {
+        Int((VolumeManager.shared.rawVolume * 100).rounded())
     }
 }
