@@ -175,9 +175,9 @@ final class SpotifyAdMuteMonitor: ObservableObject {
             // leaves a value to give back.
             Defaults[.spotifyAdPendingRestoreVolume] = restoring
             let systemVolumeBeforeMute = Self.systemVolumePercent
-            await setSpotifyVolume(0)
+            await setSpotifyVolume(policy.mutedVolume)
             perchDebugLog(
-                "🎧 Spotify ad-mute: ad detected — set SPOTIFY volume \(restoring) → 0 "
+                "🎧 Spotify ad-mute: ad detected — set SPOTIFY volume \(restoring) → \(policy.mutedVolume) "
                 + "(will restore \(restoring)). SYSTEM volume \(systemVolumeBeforeMute)% and untouched."
             )
         case let .restore(volume):

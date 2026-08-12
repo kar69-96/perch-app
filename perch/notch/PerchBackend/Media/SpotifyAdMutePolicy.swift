@@ -18,8 +18,17 @@ struct SpotifyAdMutePolicy {
     /// mid-ad, machine slept).
     let maxMuteDuration: TimeInterval
 
-    init(maxMuteDuration: TimeInterval = 60) {
+    /// What we set Spotify to during an ad. A whisper rather than a hard zero,
+    /// so the ad keeps playing to its end and the break actually clears —
+    /// silence risks Spotify sitting on the ad instead of advancing past it.
+    ///
+    /// It is also the level a later poll reads back, which is why the
+    /// user-override check compares against THIS and not against zero.
+    let mutedVolume: Int
+
+    init(maxMuteDuration: TimeInterval = 60, mutedVolume: Int = 1) {
         self.maxMuteDuration = maxMuteDuration
+        self.mutedVolume = mutedVolume
     }
 
     enum State: Equatable {
@@ -60,10 +69,11 @@ struct SpotifyAdMutePolicy {
 
         switch state {
         case .idle:
-            // Nothing to do unless an ad is playing over audible sound. If the
-            // user is already at zero we never take ownership, so we can never
-            // "restore" them to something louder than they left it.
-            guard observation.isAd, observation.volume > 0 else {
+            // Nothing to do unless an ad is playing over sound louder than our
+            // own muted level. Below that there is nothing to reduce, our mute
+            // would be indistinguishable from the user's own setting, and we
+            // could never "restore" them to something louder than they left it.
+            guard observation.isAd, observation.volume > mutedVolume else {
                 return Decision(action: .none, state: .idle)
             }
             return Decision(
@@ -76,9 +86,12 @@ struct SpotifyAdMutePolicy {
             )
 
         case let .muted(restoreVolume, since, adIdentity):
-            // The volume moved while we held it at zero — only the user could
+            // The volume is no longer where we left it — only the user could
             // have done that. Let go rather than stomping their choice later.
-            if observation.volume != 0 {
+            // Compared against `mutedVolume`, NOT zero: reading back our own
+            // mute must not look like interference, or we would abandon every
+            // mute on the very next poll and never restore.
+            if observation.volume != mutedVolume {
                 return Decision(action: .none, state: .idle)
             }
 
