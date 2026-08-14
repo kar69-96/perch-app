@@ -189,6 +189,17 @@ final class SpotifyAdMuteMonitor: ObservableObject {
             now: Date()
         )
         let decision = policy.decide(state: state, observation: observation)
+
+        // Dropping a mute without restoring is the one transition that used to
+        // happen in total silence — it looks identical to "nothing was ever
+        // muted". It is how a mute that never stuck stayed invisible.
+        if case .muted = state, case .idle = decision.state, case .none = decision.action {
+            perchDebugLog(
+                "🎧 Spotify ad-mute: LET GO — spotify volume is \(observation.volume), not our "
+                + "\(policy.mutedVolume). Either the user moved it or the mute never took. "
+                + "No restore will happen."
+            )
+        }
         state = decision.state
         // An ad still playing at the moment we restore means the cap fired, not
         // the ad ending — the two are worth telling apart in the log, because
@@ -206,10 +217,13 @@ final class SpotifyAdMuteMonitor: ObservableObject {
             // leaves a value to give back.
             Defaults[.spotifyAdPendingRestoreVolume] = restoring
             let systemVolumeBeforeMute = Self.systemVolumePercent
-            await setSpotifyVolume(policy.mutedVolume)
+            let readBack = await SpotifySoundVolumeScripting.setVolumeAndReadBack(policy.mutedVolume)
+            let stuck = readBack == policy.mutedVolume
             perchDebugLog(
-                "🎧 Spotify ad-mute: ad detected — set SPOTIFY volume \(restoring) → \(policy.mutedVolume) "
-                + "(will restore \(restoring)). SYSTEM volume \(systemVolumeBeforeMute)% and untouched."
+                "🎧 Spotify ad-mute: ad — spotify \(restoring)→\(policy.mutedVolume), "
+                + "reads back \(readBack.map(String.init) ?? "unreadable")"
+                + (stuck ? "" : " ⚠️ MUTE DID NOT STICK")
+                + " | system \(systemVolumeBeforeMute)% untouched | will restore \(restoring)"
             )
         case let .restore(volume):
             await setSpotifyVolume(volume)

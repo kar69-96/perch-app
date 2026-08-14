@@ -22,6 +22,24 @@ enum SpotifySoundVolumeScripting {
         try? await AppleScriptHelper.executeVoid(script(setting: volume))
     }
 
+    /// Sets the volume and reads straight back what Spotify actually holds.
+    ///
+    /// Issuing the command is not the same as it taking effect: Spotify can
+    /// ignore or immediately revert a volume write, and a caller that assumes
+    /// success will mistake the reverted value for the user moving the slider.
+    /// Returns nil if the round-trip could not be read at all.
+    static func setVolumeAndReadBack(_ volume: Int) async -> Int? {
+        let script = """
+        tell application "Spotify"
+            set sound volume to \(max(0, min(100, volume)))
+            delay 0.15
+            return sound volume
+        end tell
+        """
+        guard let descriptor = try? await AppleScriptHelper.execute(script) else { return nil }
+        return Int(descriptor.int32Value)
+    }
+
     /// For app termination and other paths where an async hop may never run.
     @discardableResult
     static func setVolumeSynchronously(_ volume: Int) -> String? {
