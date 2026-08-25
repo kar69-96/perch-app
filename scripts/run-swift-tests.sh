@@ -16,12 +16,12 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 # Sources under test — pure Swift, Foundation only.
+# Empty is valid: the harness stays in place so a new suite is one line away.
 SOURCES=(
-  "perch/notch/PerchBackend/Media/SpotifyAdDetector.swift"
-  "perch/notch/PerchBackend/Media/SpotifyAdMutePolicy.swift"
+  "perch/notch/PerchBackend/Workflows/Agent/WorkflowAgentModels.swift"
 )
 
-for source in "${SOURCES[@]}"; do
+for source in ${SOURCES[@]+"${SOURCES[@]}"}; do
   if [[ ! -f "$source" ]]; then
     echo "❌ missing source under test: $source" >&2
     exit 1
@@ -34,7 +34,7 @@ trap 'rm -rf "$BUILD_DIR"' EXIT
 echo "🔨 compiling pure-logic tests…"
 swiftc -O -warnings-as-errors \
   -o "$BUILD_DIR/run-tests" \
-  "${SOURCES[@]}" \
+  ${SOURCES[@]+"${SOURCES[@]}"} \
   Tests/*.swift
 
 echo "🧪 running…"

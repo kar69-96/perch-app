@@ -22,10 +22,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
         $playbackState.eraseToAnyPublisher()
     }
 
-    var supportsVolumeControl: Bool {
-        return true
-    }
-
     var supportsFavorite: Bool { true }
 
     func setFavorite(_ favorite: Bool) async {
@@ -85,12 +81,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
         await sendCommand(endpoint: "/seek-to", method: "POST", body: payload)
     }
 
-    func setVolume(_ level: Double) async {
-        let clampedLevel = max(0.0, min(1.0, level))
-        let volumePercentage = Int(clampedLevel * 100)
-        let payload = ["volume": volumePercentage]
-        await sendCommand(endpoint: "/volume", method: "POST", body: payload)
-    }
     func fetchShuffleState() async { await sendCommand(endpoint: "/shuffle", method: "GET", refresh: false) }
     func fetchRepeatMode() async { await sendCommand(endpoint: "/repeat-mode", method: "GET", refresh: false) }
     
@@ -288,17 +278,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
             else if let shuffle = data["isShuffled"] as? Bool { copy.isShuffled = shuffle }
             copy.lastUpdated = Date()
             if copy != playbackState { playbackState = copy }
-
-        case .volumeChanged:
-            guard let data = message.extractData() else { return }
-            var copy = playbackState
-            if let volume = data["volume"] as? Double {
-                copy.volume = volume / 100.0
-            } else if let volume = data["volume"] as? Int {
-                copy.volume = Double(volume) / 100.0
-            }
-            copy.lastUpdated = Date()
-            if copy != playbackState { playbackState = copy }
         }
     }
     
@@ -428,10 +407,6 @@ final class YouTubeMusicController: MediaControllerProtocol {
             case 2: newState.repeatMode = .one
             default: break
             }
-        }
-
-        if let volume = response.volume {
-            newState.volume = volume / 100.0
         }
 
         if newState != playbackState {

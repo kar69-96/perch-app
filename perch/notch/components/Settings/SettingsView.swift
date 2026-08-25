@@ -483,7 +483,7 @@ struct HUD: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Replace system HUD")
                             .font(.headline)
-                        Text("Replaces the standard macOS volume, display brightness, and keyboard brightness HUDs with a custom design.")
+                        Text("Replaces the standard macOS display brightness and keyboard brightness HUDs with a custom design.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -693,22 +693,7 @@ struct Media: View {
             } header: {
                 Text("Media controls")
             }  footer: {
-                Text("Customize which controls appear in the music player. Volume expands when active.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section {
-                Defaults.Toggle(key: .muteSpotifyAds) {
-                    HStack {
-                        Text("Mute Spotify ads")
-                        customBadge(text: "Beta")
-                    }
-                }
-            } header: {
-                Text("Spotify")
-            } footer: {
-                Text("Silences Spotify — and only Spotify — while an audio ad plays, then puts your volume back. Ads inside podcast episodes can't be detected.")
+                Text("Customize which controls appear in the music player.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

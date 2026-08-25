@@ -63,6 +63,44 @@ enum WorkflowAgentAction: Equatable {
         default: return false
         }
     }
+
+    /// Whether this action synthesizes KEYBOARD input into whatever holds focus.
+    ///
+    /// The actuator's target-app gate is built on this: a keystroke lands wherever
+    /// focus happens to be, so it must be held until the task's own app is
+    /// frontmost. Clicks and scrolls are position-targeted and routed by the window
+    /// server regardless of focus, so gating them would refuse work that is already
+    /// aimed correctly.
+    var synthesizesKeyboardInput: Bool {
+        switch self {
+        case .typeText, .pasteText, .pressKey:
+            return true
+        case .clickElement, .clickAt, .scroll, .runAppleScript, .runShell, .done, .fail:
+            return false
+        }
+    }
+
+    /// Whether this action reaches the user's screen at all — synthetic input, or a
+    /// pointer event routed to whatever sits under a point.
+    ///
+    /// The actuator's "never act while Perch itself is frontmost" gate is built on
+    /// this. It must be a PROPERTY OF THE ACTION rather than an allowlist: the gate
+    /// once exempted `runShell` alone, which silently refused every `runAppleScript`
+    /// while the notch had focus — i.e. immediately after the user typed a request.
+    /// AppleScript and shell drive apps through their own scripting interfaces and
+    /// touch neither focus, the pointer, nor the keyboard, so Perch being frontmost
+    /// is irrelevant to them.
+    ///
+    /// Deliberately exhaustive (no `default`): a new action case must not be able to
+    /// slip past this gate, or through it, without someone choosing which it is.
+    var touchesUserInterface: Bool {
+        switch self {
+        case .clickElement, .clickAt, .typeText, .pasteText, .pressKey, .scroll:
+            return true
+        case .runAppleScript, .runShell, .done, .fail:
+            return false
+        }
+    }
 }
 
 /// Named special keys `pressKey` accepts (beyond plain letters/digits), mapped
@@ -387,6 +425,18 @@ struct WorkflowAgentPerception {
 struct WorkflowAgentActionOutcome: Equatable {
     let succeeded: Bool
     let resultDescription: String
+    /// The raw value an AppleScript returned (its last expression), verbatim.
+    /// Only `run_applescript` actions carry one; the sidecar's code-authored
+    /// calendar/music scripts parse their event uids and now-playing rows out
+    /// of exactly this string, so it must never be blended with the
+    /// human-readable `resultDescription` or the AX read-back.
+    let appleScriptReturnValue: String?
+
+    init(succeeded: Bool, resultDescription: String, appleScriptReturnValue: String? = nil) {
+        self.succeeded = succeeded
+        self.resultDescription = resultDescription
+        self.appleScriptReturnValue = appleScriptReturnValue
+    }
 }
 
 // MARK: - Loop seams

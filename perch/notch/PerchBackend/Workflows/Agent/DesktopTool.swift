@@ -131,11 +131,19 @@ final class DesktopTool {
             postAccessibilityContext: postPerception.accessibilityContext
         )
 
-        return [
+        var reply: [String: Any] = [
             "ok": outcome.succeeded,
             "methodUsed": Self.methodLabel(for: action),
             "readback": readBack,
         ]
+        // An AppleScript's return value crosses in its own field, verbatim —
+        // the sidecar's calendar/music clients parse event uids and
+        // now-playing rows out of it, so it must never be diluted by the
+        // human-readable readback composition above.
+        if let appleScriptReturnValue = outcome.appleScriptReturnValue {
+            reply["scriptResult"] = appleScriptReturnValue
+        }
+        return reply
     }
 
     /// Restore the user's clipboard at the end of a run (done / error / cancel /

@@ -9,8 +9,7 @@
 import Foundation
 
 let suites: [() -> Bool] = [
-    SpotifyAdDetectorTests.run,
-    SpotifyAdMutePolicyTests.run,
+    WorkflowAgentActionSafetyTests.run,
 ]
 
 let allPassed = suites.reduce(true) { passedSoFar, suite in

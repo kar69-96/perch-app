@@ -9,51 +9,6 @@ import Foundation
 import Combine
 import SwiftUI
 
-/// The one place Spotify's volume command lives, so everything that changes
-/// Spotify's volume — the media controller here and the ad-mute monitor — drives
-/// the SAME AppleScript instead of each writing its own.
-///
-/// `sound volume` is **Spotify's own slider** (0…100). It is not the system
-/// output device: that belongs to `VolumeManager`, and nothing in this file
-/// touches it.
-enum SpotifySoundVolumeScripting {
-
-    static func setVolume(_ volume: Int) async {
-        try? await AppleScriptHelper.executeVoid(script(setting: volume))
-    }
-
-    /// Sets the volume and reads straight back what Spotify actually holds.
-    ///
-    /// Issuing the command is not the same as it taking effect: Spotify can
-    /// ignore or immediately revert a volume write, and a caller that assumes
-    /// success will mistake the reverted value for the user moving the slider.
-    /// Returns nil if the round-trip could not be read at all.
-    static func setVolumeAndReadBack(_ volume: Int) async -> Int? {
-        let script = """
-        tell application "Spotify"
-            set sound volume to \(max(0, min(100, volume)))
-            delay 0.15
-            return sound volume
-        end tell
-        """
-        guard let descriptor = try? await AppleScriptHelper.execute(script) else { return nil }
-        return Int(descriptor.int32Value)
-    }
-
-    /// For app termination and other paths where an async hop may never run.
-    @discardableResult
-    static func setVolumeSynchronously(_ volume: Int) -> String? {
-        var error: NSDictionary?
-        NSAppleScript(source: script(setting: volume))?.executeAndReturnError(&error)
-        return error.map { "\($0)" }
-    }
-
-    private static func script(setting volume: Int) -> String {
-        let clamped = max(0, min(100, volume))
-        return "tell application \"Spotify\" to set sound volume to \(clamped)"
-    }
-}
-
 class SpotifyController: MediaControllerProtocol {
     func setFavorite(_ favorite: Bool) async {
         //Placeholder
@@ -66,10 +21,6 @@ class SpotifyController: MediaControllerProtocol {
     
     var playbackStatePublisher: AnyPublisher<PlaybackState, Never> {
         $playbackState.eraseToAnyPublisher()
-    }
-
-    var supportsVolumeControl: Bool {
-        return true
     }
 
     var supportsFavorite: Bool { false }
@@ -129,21 +80,13 @@ class SpotifyController: MediaControllerProtocol {
         await executeAndRefresh("set repeating to not repeating")
     }
     
-    func setVolume(_ level: Double) async {
-        let clampedLevel = max(0.0, min(1.0, level))
-        let volumePercentage = Int(clampedLevel * 100)
-        await SpotifySoundVolumeScripting.setVolume(volumePercentage)
-        try? await Task.sleep(for: commandUpdateDelay)
-        await updatePlaybackInfo()
-    }
-    
     func isActive() -> Bool {
         NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == playbackState.bundleIdentifier }
     }
     
     func updatePlaybackInfo() async {
         guard let descriptor = try? await fetchPlaybackInfoAsync() else { return }
-        guard descriptor.numberOfItems >= 10 else { return }
+        guard descriptor.numberOfItems >= 9 else { return }
         
         let isPlaying = descriptor.atIndex(1)?.booleanValue ?? false
         let currentTrack = descriptor.atIndex(2)?.stringValue ?? "Unknown"
@@ -153,8 +96,7 @@ class SpotifyController: MediaControllerProtocol {
         let duration = (descriptor.atIndex(6)?.doubleValue ?? 0)/1000
         let isShuffled = descriptor.atIndex(7)?.booleanValue ?? false
         let isRepeating = descriptor.atIndex(8)?.booleanValue ?? false
-        let volumePercentage = descriptor.atIndex(9)?.int32Value ?? 50
-        let artworkURL = descriptor.atIndex(10)?.stringValue ?? ""
+        let artworkURL = descriptor.atIndex(9)?.stringValue ?? ""
         
         var state = PlaybackState(
             bundleIdentifier: "com.spotify.client",
@@ -168,8 +110,7 @@ class SpotifyController: MediaControllerProtocol {
             isShuffled: isShuffled,
             repeatMode: isRepeating ? .all : .off,
             lastUpdated: Date(),
-            artwork: nil,
-            volume: Double(volumePercentage) / 100.0
+            artwork: nil
         )
 
         if artworkURL == lastArtworkURL, let existingArtwork = self.playbackState.artwork {
@@ -231,11 +172,10 @@ class SpotifyController: MediaControllerProtocol {
                 set trackDuration to duration of current track
                 set shuffleState to shuffling
                 set repeatState to repeating
-                set currentVolume to sound volume
                 set artworkURL to artwork url of current track
-                return {playerState, currentTrackName, currentTrackArtist, currentTrackAlbum, trackPosition, trackDuration, shuffleState, repeatState, currentVolume, artworkURL}
+                return {playerState, currentTrackName, currentTrackArtist, currentTrackAlbum, trackPosition, trackDuration, shuffleState, repeatState, artworkURL}
             on error
-                return {false, "Unknown", "Unknown", "Unknown", 0, 0, false, false, 50, ""}
+                return {false, "Unknown", "Unknown", "Unknown", 0, 0, false, false, ""}
             end try
         end tell
         """

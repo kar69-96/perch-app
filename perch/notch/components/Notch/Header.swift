@@ -91,7 +91,7 @@ struct Header: View {
 
     func isHUDType(_ type: SneakContentType) -> Bool {
         switch type {
-        case .volume, .brightness, .backlight, .mic:
+        case .brightness, .backlight, .mic:
             return true
         default:
             return false

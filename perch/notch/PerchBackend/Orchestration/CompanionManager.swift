@@ -360,10 +360,6 @@ final class CompanionManager: ObservableObject {
     /// evaluated and waiting when they open the notch.
     let systemFocusStatusMonitor = SystemFocusStatusMonitor()
 
-    /// Mutes Spotify while an ad plays, if the user turned that on. Independent
-    /// of the selected media source — it watches Spotify directly.
-    let spotifyAdMuteMonitor = SpotifyAdMuteMonitor()
-
     private let dismissedNotchAlertsStore = DismissedNotchAlertsStore.standard()
 
     /// Policy brain for agent-driven notch alerts shown in the open-notch home row.
@@ -645,7 +641,6 @@ final class CompanionManager: ObservableObject {
             try? await Task.sleep(for: .seconds(2))
             guard let self, !Task.isCancelled else { return }
             self.systemFocusStatusMonitor.start()
-            self.spotifyAdMuteMonitor.start()
             self.notchAlertIngestionService.start()
             self.notchAlertAutoOpenScheduler.start()
         }
@@ -792,7 +787,6 @@ final class CompanionManager: ObservableObject {
         notchAlertIngestionService.stop()
         notchAlertAutoOpenScheduler.stop()
         systemFocusStatusMonitor.stop()
-        spotifyAdMuteMonitor.stop()
         workflowScheduler.stop()
         accessibilityCheckTimer?.invalidate()
         accessibilityCheckTimer = nil
@@ -1501,7 +1495,7 @@ final class CompanionManager: ObservableObject {
         intent — decide this FIRST, before you write anything:
         the single most important question on every message is: what does the user want to be TRUE right after you respond? reason about their actual goal — do NOT pattern-match on keywords. the same verb can go either way: "show me how to create a table" wants knowledge (SHOW); "create a table here" wants the table to exist (DO). there are three lanes:
 
-        - DO: they want the world, their screen, or their setup to be CHANGED or ACTED ON — something created, typed, entered, sent, opened, renamed, moved, filled in, bought, OR a media/device action carried out (play, pause, or skip a song, artist, playlist, or genre; change the volume; launch or quit an app). go actually do it with a background task (see below).
+        - DO: they want the world, their screen, or their setup to be CHANGED or ACTED ON — something created, typed, entered, sent, opened, renamed, moved, filled in, bought, OR a media/device action carried out (play, pause, or skip a song, artist, playlist, or genre; launch or quit an app). go actually do it with a background task (see below).
         \(showLaneLine)
         - CLARIFY: you genuinely cannot tell DO from SHOW, OR it's clearly a DO but you'd have to guess a detail that matters (which target, what value, or something hard to undo). ask ONE short question instead of guessing (see below).
 

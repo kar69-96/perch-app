@@ -8,19 +8,18 @@ import Foundation
 import AppKit
 import ApplicationServices
 import Defaults
-import AVFoundation
 
 private let kSystemDefinedEventType = CGEventType(rawValue: 14)!
 
 final class MediaKeyInterceptor {
     static let shared = MediaKeyInterceptor()
     
+    /// Only the keys this app takes over. Sound keys are deliberately absent:
+    /// anything not listed here fails `NXKeyType(rawValue:)` and is passed
+    /// straight back to macOS, which handles it with its own HUD.
     private enum NXKeyType: Int {
-        case soundUp = 0
-        case soundDown = 1
         case brightnessUp = 2
         case brightnessDown = 3
-        case mute = 7
         case keyboardBrightnessUp = 21
         case keyboardBrightnessDown = 22
     }
@@ -28,7 +27,6 @@ final class MediaKeyInterceptor {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private let step: Float = 1.0 / 16.0
-    private var audioPlayer: AVAudioPlayer?
     
     private init() {}
     
@@ -153,67 +151,10 @@ final class MediaKeyInterceptor {
         }
     }
     
-    private func prepareAudioPlayerIfNeeded() {
-        guard audioPlayer == nil else { return }
-
-        let defaultPath = "/System/Library/LoginPlugins/BezelServices.loginPlugin/Contents/Resources/volume.aiff"
-        if FileManager.default.fileExists(atPath: defaultPath) {
-            do {
-                audioPlayer = try AVAudioPlayer(contentsOf: URL(fileURLWithPath: defaultPath))
-                print("🔊 [MediaKeyInterceptor] Loaded default Bezel audio from: \(defaultPath)")
-            } catch {
-                print("⚠️ [MediaKeyInterceptor] Failed to init AVAudioPlayer with default path \(defaultPath): \(error.localizedDescription)")
-            }
-        } else {
-            print("⚠️ [MediaKeyInterceptor] Default bezel audio not found at: \(defaultPath)")
-        }
-
-        if let player = audioPlayer {
-            player.volume = 1.0
-            player.numberOfLoops = 0
-            player.prepareToPlay()
-        }
-    }
-
-    private func playFeedbackSound() {
-        guard let feedback = UserDefaults.standard.persistentDomain(forName: "NSGlobalDomain")?["com.apple.sound.beep.feedback"] as? Int,
-              feedback == 1 else { return }
-
-        prepareAudioPlayerIfNeeded()
-        guard let player = audioPlayer else {
-            print("⚠️ [MediaKeyInterceptor] No audio player available to play feedback sound")
-            return
-        }
-        if let url = player.url {
-            print("🔊 [MediaKeyInterceptor] Playing feedback sound from: \(url.path)")
-        } else {
-            print("🔊 [MediaKeyInterceptor] Playing feedback sound (no url available for AVAudioPlayer)")
-        }
-        if player.isPlaying {
-            player.stop()
-            player.currentTime = 0
-        }
-        player.play()
-    }
-
     private func handleKeyPress(keyType: NXKeyType, option: Bool, shift: Bool, command: Bool) {
         let stepDivisor: Float = (option && shift) ? 4.0 : 1.0
         
         switch keyType {
-        case .soundUp:
-            Task { @MainActor in
-                self.playFeedbackSound()
-                VolumeManager.shared.increase(stepDivisor: stepDivisor)
-            }
-        case .soundDown:
-            Task { @MainActor in
-                self.playFeedbackSound()
-                VolumeManager.shared.decrease(stepDivisor: stepDivisor)
-            }
-        case .mute:
-            Task { @MainActor in
-                VolumeManager.shared.toggleMuteAction()
-            }
         case .brightnessUp, .keyboardBrightnessUp:
             let delta = step / stepDivisor
             adjustBrightness(delta: delta, keyboard: keyType == .keyboardBrightnessUp || command)
@@ -236,9 +177,6 @@ final class MediaKeyInterceptor {
     private func showHUD(for keyType: NXKeyType, command: Bool) {
         Task { @MainActor in
             switch keyType {
-            case .soundUp, .soundDown, .mute:
-                let v = VolumeManager.shared.rawVolume
-                ViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(v))
             case .brightnessUp, .brightnessDown:
                 if command {
                     let v = KeyboardBacklightManager.shared.rawBrightness
@@ -258,8 +196,6 @@ final class MediaKeyInterceptor {
         let urlString: String
         
         switch keyType {
-        case .soundUp, .soundDown, .mute:
-            urlString = "x-apple.systempreferences:com.apple.preference.sound"
         case .brightnessUp, .brightnessDown:
             if command {
                 urlString = "x-apple.systempreferences:com.apple.preference.keyboard"

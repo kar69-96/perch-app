@@ -11,7 +11,8 @@
 //  Safety gates, enforced on EVERY action:
 //    • keep synthetic input on the app the task targets — bring it frontmost if
 //      focus drifted, refuse rather than type/paste into the wrong app
-//    • never act while Perch itself is frontmost
+//    • never act ON THE USER'S UI while Perch itself is frontmost (headless
+//      lanes — AppleScript, shell — are unaffected by focus and still run)
 //    • never type/paste into a secure (password) field
 //    • every AppleScript source is logged verbatim BEFORE execution (the audit
 //      trail for model-authored automation)
@@ -97,29 +98,31 @@ final class WorkflowAgentActuator: WorkflowActionPerforming {
         // essay meant for Word got pasted into a terminal and a browser. Only the
         // input-synthesizing actions are guarded; clicks/scrolls are position-
         // targeted, and AppleScript/shell don't depend on keyboard focus.
-        if let targetBundleIdentifier = perception.targetApplicationBundleIdentifier {
-            switch action {
-            case .typeText, .pasteText, .pressKey:
-                if let refusal = await ensureTargetIsFrontmost(targetBundleIdentifier) {
-                    return refusal
-                }
-            default:
-                break
+        if let targetBundleIdentifier = perception.targetApplicationBundleIdentifier,
+           action.synthesizesKeyboardInput {
+            if let refusal = await ensureTargetIsFrontmost(targetBundleIdentifier) {
+                return refusal
             }
         }
 
-        // Gate: never synthesize into Perch itself (e.g. focus bounced back).
-        // `run_shell` is exempt — it synthesizes no input into the frontmost app
-        // (it generates files / runs scripts), so it must work even when Perch
-        // itself happens to be frontmost.
+        // Gate: never act on the user's UI while Perch itself is frontmost (e.g.
+        // focus bounced back) — a click or keystroke would land in the notch.
+        //
+        // Scoped by `touchesUserInterface`, NOT by an allowlist of exempt cases.
+        // The allowlist held `runShell` alone, so every `runAppleScript` was refused
+        // whenever the notch had focus — which is exactly the moment the user has
+        // just typed a request. That silently broke each lane routed through the
+        // in-app AppleScript path (calendar writes, music, the headless `applescript`
+        // tool), and only while Perch was frontmost, so it presented as flakiness.
+        // These lanes drive apps through their own scripting interfaces and never
+        // touch focus, the pointer, or the keyboard.
         let frontmostBundleIdentifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        if frontmostBundleIdentifier == Bundle.main.bundleIdentifier {
-            if case .runShell = action {} else {
-                return WorkflowAgentActionOutcome(
-                    succeeded: false,
-                    resultDescription: "REFUSED: Perch itself is the frontmost app — switch focus to the workflow's app first (click on it)."
-                )
-            }
+        if frontmostBundleIdentifier == Bundle.main.bundleIdentifier,
+           action.touchesUserInterface {
+            return WorkflowAgentActionOutcome(
+                succeeded: false,
+                resultDescription: "REFUSED: Perch itself is the frontmost app — switch focus to the workflow's app first (click on it)."
+            )
         }
 
         switch action {
@@ -516,7 +519,8 @@ final class WorkflowAgentActuator: WorkflowActionPerforming {
         WorkflowDebugLog.log("actuator: applescript >>>\n\(source)\n<<<")
 
         var executionErrorInfo: NSDictionary?
-        NSAppleScript(source: source)?.executeAndReturnError(&executionErrorInfo)
+        let returnDescriptor = NSAppleScript(source: source)?
+            .executeAndReturnError(&executionErrorInfo)
         if let executionErrorInfo {
             let errorMessage = (executionErrorInfo[NSAppleScript.errorMessage] as? String)
                 ?? "AppleScript error \(executionErrorInfo[NSAppleScript.errorNumber] ?? "?")"
@@ -525,9 +529,18 @@ final class WorkflowAgentActuator: WorkflowActionPerforming {
                 resultDescription: "AppleScript failed: \(errorMessage)"
             )
         }
+        // The script's return value (its last expression) is the read-back the
+        // sidecar's code-authored scripts parse — the created event's uid, the
+        // now-playing row. It rides back verbatim in its own field; a script
+        // that returns nothing yields an empty string, which callers treat as
+        // "ran, said nothing".
+        let scriptReturnValue = returnDescriptor?.stringValue ?? ""
         return WorkflowAgentActionOutcome(
             succeeded: true,
-            resultDescription: "AppleScript ran without error."
+            resultDescription: scriptReturnValue.isEmpty
+                ? "AppleScript ran without error."
+                : "AppleScript returned: \(scriptReturnValue)",
+            appleScriptReturnValue: scriptReturnValue
         )
     }
 

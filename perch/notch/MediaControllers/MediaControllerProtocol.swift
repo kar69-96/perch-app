@@ -11,7 +11,6 @@ import Combine
 
 protocol MediaControllerProtocol: ObservableObject {
     var playbackStatePublisher: AnyPublisher<PlaybackState, Never> { get }
-    var supportsVolumeControl: Bool { get }
     var supportsFavorite: Bool { get }
     
     func setFavorite(_ favorite: Bool) async
@@ -23,7 +22,6 @@ protocol MediaControllerProtocol: ObservableObject {
     func togglePlay() async
     func toggleShuffle() async
     func toggleRepeat() async
-    func setVolume(_ level: Double) async
     func isActive() -> Bool
     func updatePlaybackInfo() async
 }
