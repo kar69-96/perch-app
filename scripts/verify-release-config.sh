@@ -179,6 +179,18 @@ else
   fail "PerchBuilderEnabled is present in a beta build — the dev-only code-executing build tool leaked to users"
 fi
 
+# PerchBrokerEnabled turns on the capability broker: the one door OUT of the build sandbox,
+# through which model-written code can ask Perch to act with the USER'S OWN accounts (drive
+# their logged-in browser, call a connected app). Every such call is gated, scoped, budgeted
+# and audited — but the whole posture rests on that gate, so the flag itself must never
+# reach a beta build. Checked separately from PerchBuilderEnabled on purpose: these are two
+# different risks, and a leak of either alone is a leak.
+if plist_absent PerchBrokerEnabled; then
+  pass "PerchBrokerEnabled is not baked into the release (the sandbox broker stays dev-only)"
+else
+  fail "PerchBrokerEnabled is present in a beta build — model-written code could reach the user's accounts"
+fi
+
 # PerchComposioDirect is the DEV-ONLY flag that reaches Composio directly with the
 # sidecar's own dev key. If it leaked into a beta build, the release would bypass the
 # Worker proxy — shipping the real project key on user machines and dropping per-user

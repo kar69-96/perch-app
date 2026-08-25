@@ -111,14 +111,16 @@ echo "▶︎ Clearing machine-specific Info.plist paths…"
 PLIST="$APP_COPY/Contents/Info.plist"
 # PerchLocalBrowserEnabled is the DEV-ONLY on-computer browser opt-in,
 # PerchBuilderEnabled is the DEV-ONLY `build` tool (the coding subagent that writes and
-# EXECUTES code) opt-in, PerchWarmSidecarOnLaunch is the DEV-ONLY eager-sidecar-warm flag,
+# EXECUTES code) opt-in, PerchBrokerEnabled is the DEV-ONLY capability broker (the door out
+# of the build sandbox, through which model-written code can ask Perch to act with the
+# user's accounts), PerchWarmSidecarOnLaunch is the DEV-ONLY eager-sidecar-warm flag,
 # and PerchComposioDirect is the DEV-ONLY "reach Composio directly with the dev key"
 # flag — all stripped here so a release NEVER enables the local browser lane, never runs
-# model-written code on a user's machine, spawns the sidecar lazily for beta users, and
-# always routes Composio through the Worker proxy (real key server-side, tenants siloed),
-# regardless of how the app was built.
+# model-written code on a user's machine, never binds a broker socket, spawns the sidecar
+# lazily for beta users, and always routes Composio through the Worker proxy (real key
+# server-side, tenants siloed), regardless of how the app was built.
 # See the /sync skill's "DEV-ONLY CAPABILITIES" section.
-for key in BrowserSubagentPath PerchRepoRoot BrowserSubagentSocketPath PerchLocalBrowserEnabled PerchBuilderEnabled PerchWarmSidecarOnLaunch PerchComposioDirect; do
+for key in BrowserSubagentPath PerchRepoRoot BrowserSubagentSocketPath PerchLocalBrowserEnabled PerchBuilderEnabled PerchBrokerEnabled PerchWarmSidecarOnLaunch PerchComposioDirect; do
     plutil -remove "$key" "$PLIST" 2>/dev/null || true
 done
 
