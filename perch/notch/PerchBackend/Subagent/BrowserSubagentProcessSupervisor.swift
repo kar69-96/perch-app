@@ -135,6 +135,24 @@ final class BrowserSubagentProcessSupervisor {
         return ["1", "true", "yes", "on"].contains(raw.lowercased())
     }
 
+    /// Whether this build opted into the DEV-ONLY capability broker, via the Info.plist
+    /// `PerchBrokerEnabled` flag.
+    ///
+    /// The broker is the one door OUT of the build sandbox: with it on, a built project's
+    /// own code can ask Perch to drive the logged-in browser, call a connected app, or
+    /// notify the user. Deliberately a SEPARATE flag from `PerchBuilderEnabled` — running
+    /// model-written code and letting that code act with the user's accounts are different
+    /// risks, and the second has to be switchable off on its own.
+    ///
+    /// The signed release strips it, so it is false for beta users: no socket is bound and
+    /// the sandbox environment carries no broker handle at all.
+    private static var isBrokerEnabled: Bool {
+        guard let raw = AppBundleConfiguration.stringValue(forKey: "PerchBrokerEnabled") else {
+            return false
+        }
+        return ["1", "true", "yes", "on"].contains(raw.lowercased())
+    }
+
     /// Whether this build reaches Composio DIRECTLY instead of through the Worker
     /// proxy, via the Info.plist `PerchComposioDirect` flag. DEV-ONLY: dev builds
     /// (`build-perch-dev.sh`) set it so the app injects NO Composio env and the
@@ -334,6 +352,16 @@ final class BrowserSubagentProcessSupervisor {
             // signed release strips PerchBuilderEnabled entirely, so this is never set in beta,
             // where the builder would fall back to the OpenRouter/Worker provider anyway.
             environment["BUILDER_MODEL_PROVIDER"] = "claude_cli"
+        }
+
+        // The capability broker is DEV-ONLY and gated on its OWN flag, not the builder's:
+        // a project running sandboxed code is one risk, that code acting with the user's
+        // accounts is another. Absent/false → open_broker_session returns nil, no socket is
+        // bound, the client shim is never staged, and PERCH_BROKER_SOCKET never enters a
+        // sandboxed command's environment. The door is not built, rather than built and
+        // refusing.
+        if Self.isBrokerEnabled {
+            environment["PERCH_BROKER_ENABLED"] = "1"
         }
 
         process.environment = environment

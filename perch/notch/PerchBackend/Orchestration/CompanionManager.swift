@@ -288,11 +288,23 @@ final class CompanionManager: ObservableObject {
     /// Saved "Repeat this" triggers, persisted to workflow-schedules.json.
     let workflowScheduleStore = WorkflowScheduleStore.standard()
 
-    /// Fires due repeat-schedules through `workflowRunCoordinator`. Started in
-    /// start(), stopped in stop().
+    /// Where the sidecar keeps the projects the agent has built. Scheduled projects are
+    /// declared here (`<slug>/SKILL.md`, `every: 5m`) rather than registered over RPC —
+    /// the app is the single writer of the schedule file, so there is no lost-update race
+    /// with the scheduler's own markFired, and nothing to silently drop.
+    private let projectsDirectory = PerchSupportPaths.directory("projects")
+
+    /// Fires due repeat-schedules: playbooks through `workflowRunCoordinator` (serial, one
+    /// at a time — they drive the real screen), scheduled projects through the sidecar
+    /// (concurrent, no screen, no model). Started in start(), stopped in stop().
     lazy var workflowScheduler = WorkflowScheduler(
         scheduleStore: workflowScheduleStore,
-        workflowRunCoordinator: workflowRunCoordinator
+        workflowRunCoordinator: workflowRunCoordinator,
+        projectsDirectory: projectsDirectory,
+        projectRunner: { [weak self] slug in
+            guard let self else { return }
+            Task { await self.browserSubagentManager.runScheduledProject(slug: slug) }
+        }
     )
 
     /// Receiving side of "Send this workflow": handles perch://import URLs,
@@ -636,6 +648,12 @@ final class CompanionManager: ObservableObject {
         bindBrowserSubagentObservation()
         bindShortcutTransitions()
         // Repeat & Share follow-ups: begin checking saved repeat-schedules.
+        // Reconcile FIRST, so a project built in a previous session (or removed while
+        // Perch was closed) is already correct before the first tick fires.
+        ProjectScheduleReconciler.reconcile(
+            store: workflowScheduleStore, projectsDirectory: projectsDirectory
+        )
+        bindProjectNotifications()
         workflowScheduler.start()
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -2478,6 +2496,21 @@ final class CompanionManager: ObservableObject {
             : "What would you like me to do?"
         PerchRunLog.append(finishedRun.runDocument, .action, "needs input (spoken): \(question)")
         presentAndSpeakCompanionLine(question, runDocument: finishedRun.runDocument)
+    }
+
+    /// Routes a scheduled project's `notify` to the user.
+    ///
+    /// This is the delivery half of "monitor this page and let me know". It goes through
+    /// the companion line rather than email on purpose: the message reaches the USER, not
+    /// another person, so `safety/send_review.py`'s rule that outbound messages are
+    /// reviewed every time is honoured rather than bent — a scheduled run has nobody to
+    /// show a draft to. Real outbound mail stays a separately-granted act.
+    private func bindProjectNotifications() {
+        browserSubagentManager.projectNotificationHandler = { [weak self] notification in
+            guard let self else { return }
+            PerchRunLog.append(nil, .action, "project notify: \(notification.spokenLine)")
+            self.presentAndSpeakCompanionLine(notification.spokenLine, runDocument: nil)
+        }
     }
 
     /// Shared tail for a companion line the app both shows (result bubble) and speaks

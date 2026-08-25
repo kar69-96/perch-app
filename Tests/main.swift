@@ -10,6 +10,7 @@ import Foundation
 
 let suites: [() -> Bool] = [
     WorkflowAgentActionSafetyTests.run,
+    ProjectScheduleReconcilerTests.run,
 ]
 
 let allPassed = suites.reduce(true) { passedSoFar, suite in

@@ -29,6 +29,12 @@ final class BrowserSubagentManager: ObservableObject {
     /// Agents-tab control observes this coordinator.
     let recordingCoordinator = ChromeRecordingCoordinator()
 
+    /// Receives a project's `notify` while nothing else is going on. Set by
+    /// CompanionManager, which owns the surfaces this can reach (the companion line, the
+    /// notch). A closure rather than a direct reference so this file stays ignorant of the
+    /// UI, exactly as it is for runs.
+    var projectNotificationHandler: ((ProjectNotification) -> Void)?
+
     private let processSupervisor = BrowserSubagentProcessSupervisor()
     private let ipcClient = BrowserSubagentIPCClient()
 
@@ -458,6 +464,27 @@ final class BrowserSubagentManager: ObservableObject {
         return result["items"] as? [[String: Any]] ?? []
     }
 
+    /// Runs one tick of a scheduled project (its `run:` command, in the sidecar's sandbox).
+    ///
+    /// No model is involved — this is the cheap half of scheduled work, and keeping it
+    /// cheap is what makes a monitor something you can leave running for a week.
+    /// Fire-and-forget from the scheduler's point of view: a tick that fails reports itself
+    /// to the user through `notify.user`, so nothing here needs to await a result.
+    func runScheduledProject(slug: String) async {
+        do {
+            try await connectIfNeeded()
+            _ = try await ipcClient.sendRequest(
+                method: BrowserSubagentRequestMethod.projectRunEntrypoint,
+                params: ["slug": slug]
+            )
+        } catch {
+            // A tick that cannot even reach the sidecar is a transport problem, not a
+            // project problem; the next tick retries. Logged rather than surfaced so a
+            // sidecar restart does not spam the user.
+            WorkflowDebugLog.log("scheduler: project '\(slug)' tick failed: \(error)")
+        }
+    }
+
     /// Agent-driven importance filter for notch alerts. Returns at most one
     /// compact alert, or nil when nothing is urgent enough to surface.
     func sendNotchAlertEvaluate(
@@ -699,6 +726,23 @@ final class BrowserSubagentManager: ObservableObject {
                     subagentId: subagentId, requestId: requestId, widgetId: widgetId, patch: patch
                 )
             }
+
+        case let .notifyUser(message, projectSlug, title, isFailure):
+            // Deliberately NOT `guard let activeRun = run(for: subagentId)` like the
+            // subagent.* arms above: a scheduled project has no run, so that prologue
+            // would silently drop every notification a monitor ever sends — the exact
+            // failure this feature exists to prevent. Routed like the record.* family.
+            WorkflowDebugLog.log(
+                "notify: '\(projectSlug)' → \(message)\(isFailure ? " [failure]" : "")"
+            )
+            projectNotificationHandler?(
+                ProjectNotification(
+                    message: message,
+                    projectSlug: projectSlug,
+                    title: title,
+                    isFailure: isFailure
+                )
+            )
 
         case .recordState, .recordFrame, .recordSaved, .recordError:
             // Chrome record-and-replay events are independent of any run — forward

@@ -19,6 +19,15 @@ cd "$REPO_ROOT"
 # Empty is valid: the harness stays in place so a new suite is one line away.
 SOURCES=(
   "perch/notch/PerchBackend/Workflows/Agent/WorkflowAgentModels.swift"
+  # Scheduled projects. The reconciler decides what recurs on the user's machine and the
+  # store's decoder decides whether their existing schedules survive an upgrade, so both
+  # are worth real tests. All Foundation-only; WorkflowScheduler itself is not (it is
+  # @MainActor over WorkflowRunCoordinator), which is exactly why the logic worth testing
+  # lives out here in the first place.
+  "perch/notch/Dashboard/PerchSupportPaths.swift"
+  "perch/notch/PerchBackend/Workflows/Schedule/WorkflowScheduleModels.swift"
+  "perch/notch/PerchBackend/Workflows/Schedule/WorkflowScheduleStore.swift"
+  "perch/notch/PerchBackend/Workflows/Schedule/ProjectScheduleReconciler.swift"
 )
 
 for source in ${SOURCES[@]+"${SOURCES[@]}"}; do
