@@ -46,6 +46,12 @@ enum BrowserSubagentRequestMethod {
     static let recordStart = "record.start"
     static let recordStop = "record.stop"
     static let recordCancel = "record.cancel"
+    // One tick of a scheduled project: run its `run:` command once in the sidecar's
+    // sandbox. Outside the subagent lifecycle like `dashboard.fetch`, and for a sharper
+    // reason — it involves NO MODEL AT ALL. The agent ran once when the project was built
+    // to work out how to check the thing; this re-runs what it left behind, which is what
+    // makes a five-minute monitor affordable to leave running for a week.
+    static let projectRunEntrypoint = "project.runEntrypoint"
 }
 
 enum BrowserSubagentEventMethod {
@@ -91,6 +97,12 @@ enum BrowserSubagentEventMethod {
     // capture lifecycle; `recordFrame` streams a live preview JPEG of the recording
     // window; `recordSaved` carries the saved skill's slug/path/title; `recordError`
     // reports a synthesis failure.
+    // A project telling the USER something (sidecar → app), e.g. a monitor reporting that
+    // the thing it was watching changed. Unlike every subagent.* event, this carries NO
+    // subagentId: a scheduled project has no run. It must therefore be routed like the
+    // record.* family, not through `run(for:)` — which silently drops anything it cannot
+    // match to a live run.
+    static let notifyUser = "notify.user"
     static let recordState = "record.state"
     static let recordFrame = "record.frame"
     static let recordSaved = "record.saved"
@@ -165,6 +177,10 @@ enum BrowserSubagentEvent {
     case dashboardSnapshot(subagentId: String, requestId: String)
     // Chrome record-and-replay events. These carry a `recordingId`, not a
     // `subagentId` — recording is independent of any subagent run.
+    /// A project's own message to the user. `isFailure` marks the "your scheduled job
+    /// broke" case, which must reach the user rather than being lost to a log — a monitor
+    /// believed to be running while it has silently errored for a week is worse than none.
+    case notifyUser(message: String, projectSlug: String, title: String, isFailure: Bool)
     case recordState(recordingId: String, state: ChromeRecordingState)
     case recordFrame(recordingId: String, jpegBase64: String)
     case recordSaved(recordingId: String, slug: String, path: String, title: String)
@@ -282,6 +298,15 @@ enum BrowserSubagentEvent {
         case BrowserSubagentEventMethod.dashboardSnapshot:
             guard let requestId = params["requestId"] as? String else { return nil }
             return .dashboardSnapshot(subagentId: subagentId, requestId: requestId)
+
+        case BrowserSubagentEventMethod.notifyUser:
+            guard let message = params["message"] as? String, !message.isEmpty else { return nil }
+            return .notifyUser(
+                message: message,
+                projectSlug: params["projectSlug"] as? String ?? "",
+                title: params["title"] as? String ?? "",
+                isFailure: params["isFailure"] as? Bool ?? false
+            )
 
         case BrowserSubagentEventMethod.recordState:
             guard let recordingId = params["recordingId"] as? String,
