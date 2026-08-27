@@ -516,6 +516,36 @@ struct NotchHomeView: View {
                         y: geometry.size.height / 2
                     )
                 }
+            } else if let agentPermissionRequest = companionManager.pendingAgentPermissionRequest {
+                // The v5 agent's consent card (tool connection or action
+                // consent). Unlike the sidecar confirmation above it never
+                // auto-expires — the agent waits for the user, however long
+                // that takes. Rendered with the same card the sidecar uses.
+                GeometryReader { geometry in
+                    let permissionBandWidth = max(
+                        0,
+                        geometry.size.width - albumArtReservedWidth - trailingReservedWidth
+                    )
+                    NotchAgentConfirmationContentView(
+                        confirmation: PendingBrowserSubagentConfirmation(
+                            id: agentPermissionRequest.followupId,
+                            subagentId: agentPermissionRequest.taskId,
+                            description: "\(agentPermissionRequest.toolName) — \(agentPermissionRequest.reason)",
+                            tier: agentPermissionRequest.isDestructive ? "destructive" : "external"
+                        ),
+                        onApprove: {
+                            companionManager.respondToAgentPermissionRequest(granted: true)
+                        },
+                        onDeny: {
+                            companionManager.respondToAgentPermissionRequest(granted: false)
+                        }
+                    )
+                    .frame(width: permissionBandWidth, height: geometry.size.height)
+                    .position(
+                        x: geometry.size.width / 2,
+                        y: geometry.size.height / 2
+                    )
+                }
             } else if let connectionOffer = currentConnectionOffer {
                 GeometryReader { geometry in
                     let offerBandWidth = max(

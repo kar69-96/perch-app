@@ -233,7 +233,36 @@ final class CompanionManager: ObservableObject {
     /// tagged by Claude with [BACKGROUND_TASK:...] are routed here.
     let browserSubagentManager = BrowserSubagentManager()
 
+    /// Owns the v5 agent service (dev-gated by PerchAgentV5Enabled). When the
+    /// flag is on, [BACKGROUND_TASK:…] work routes here instead of the sidecar.
+    let perchAgentManager = PerchAgentManager()
+    /// The v5 consent card (tool connection / action consent). Mirrored from the
+    /// agent manager so the home surface re-renders; unlike the sidecar
+    /// confirmation it has NO expiry — the agent waits for the user.
+    @Published private(set) var pendingAgentPermissionRequest: PerchAgentPermissionRequest?
+    private var perchAgentPermissionCancellable: AnyCancellable?
+
     init() {
+        if PerchAgentManager.isEnabled {
+            perchAgentPermissionCancellable = perchAgentManager.$pendingPermissionRequest
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] permissionRequest in
+                    self?.pendingAgentPermissionRequest = permissionRequest
+                }
+            perchAgentManager.onCompletion = { [weak self] completion in
+                Task { @MainActor [weak self] in
+                    self?.handlePerchAgentCompletion(completion)
+                }
+            }
+            perchAgentManager.onFailureToStart = { [weak self] failureDetail in
+                Task { @MainActor [weak self] in
+                    self?.presentAndSpeakCompanionLine(
+                        "I couldn't start that task — \(failureDetail)",
+                        runDocument: nil
+                    )
+                }
+            }
+        }
         // Wire the dashboard's data seam to the sidecar (read-only web/email/calendar/
         // app fetches). The dashboard view layer depends only on this protocol so it
         // previews standalone; creating/editing widgets is handled by the main agent's
@@ -802,6 +831,7 @@ final class CompanionManager: ObservableObject {
         runConfirmationCancellables.removeAll()
         clearAgentConfirmation()
         browserSubagentManager.shutdown()
+        perchAgentManager.shutdown()
         notchAlertIngestionService.stop()
         notchAlertAutoOpenScheduler.stop()
         systemFocusStatusMonitor.stop()
@@ -2167,6 +2197,31 @@ final class CompanionManager: ObservableObject {
         }
     }
 
+    /// The v5 consent card's answer (tool connection or action consent).
+    /// Forwards to the agent manager, which replies on the channel and
+    /// promotes any queued request.
+    func respondToAgentPermissionRequest(granted: Bool) {
+        perchAgentManager.respondToPermissionRequest(granted: granted)
+    }
+
+    /// A v5 task finished. `escalated` is presented as needing the user —
+    /// the same posture as a sidecar needsInput — NEVER as success.
+    private func handlePerchAgentCompletion(_ completion: PerchAgentCompletion) {
+        if completion.status == "escalated" {
+            presentAndSpeakCompanionLine(
+                "I need you on this one — \(completion.report)",
+                runDocument: nil
+            )
+            return
+        }
+        let outputSummary =
+            completion.output.count > 220
+            ? String(completion.output.prefix(220)) + "…"
+            : completion.output
+        presentAndSpeakCompanionLine(
+            "All done — \(outputSummary)", runDocument: nil)
+    }
+
     /// Routes a Claude-tagged background task to the browser subagent: speaks a
     /// short confirmation and starts a NEW isolated headless browser run. Each call
     /// spawns its own concurrent agent (a second task no longer replaces the first).
@@ -2186,13 +2241,22 @@ final class CompanionManager: ObservableObject {
         // The files the user attached to THIS turn ride along: they are the subject of the
         // task ("convert these to excel"), and the agent cannot do the work without them.
         let attachmentPathsForTask = attachmentPathsForCurrentTurn
-        PerchRunLog.append(runForBackgroundTask, .action, "handing task to browser subagent: \(task)")
-        Task {
-            await browserSubagentManager.startTask(
-                task,
-                runDocument: runForBackgroundTask,
-                attachmentPaths: attachmentPathsForTask
-            )
+        if PerchAgentManager.isEnabled {
+            // The v5 lane: the agent service owns goal/verify/retry; the app
+            // stays senses + consent + rendering.
+            PerchRunLog.append(runForBackgroundTask, .action, "handing task to v5 agent: \(task)")
+            Task {
+                await perchAgentManager.startTask(task)
+            }
+        } else {
+            PerchRunLog.append(runForBackgroundTask, .action, "handing task to browser subagent: \(task)")
+            Task {
+                await browserSubagentManager.startTask(
+                    task,
+                    runDocument: runForBackgroundTask,
+                    attachmentPaths: attachmentPathsForTask
+                )
+            }
         }
 
         // History records the FULL task, not just the vague "on it!" — a later

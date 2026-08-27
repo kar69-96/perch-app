@@ -210,6 +210,18 @@ else
   fail "PerchWarmSidecarOnLaunch is present in a beta build — the dev-only eager warm-up leaked to users"
 fi
 
+# PerchAgentV5Enabled routes [BACKGROUND_TASK:…] work to the v5 agent service (a
+# local Python process the dev build stages and spawns). The v5 backend has not
+# shipped to beta — a release with this flag would try to spawn a service users
+# don't have. PerchAgentPath / PerchAgentBaseURL are its dev-only companions.
+for v5_agent_key in PerchAgentV5Enabled PerchAgentPath PerchAgentBaseURL; do
+  if plist_absent "$v5_agent_key"; then
+    pass "$v5_agent_key is not baked into the release (the v5 agent stays a dev-line capability)"
+  else
+    fail "$v5_agent_key is present in a beta build — the dev-only v5 agent wiring leaked to users"
+  fi
+done
+
 # ── 8. The baked-in gateway URL actually responds (live) ──────────────────────
 if [ "$NO_NETWORK" = "0" ] && [ -n "$WORKER_URL" ] && [[ "$WORKER_URL" == https://* ]]; then
   section "Live gateway reachability (the URL this build will actually call)"

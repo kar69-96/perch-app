@@ -120,7 +120,7 @@ PLIST="$APP_COPY/Contents/Info.plist"
 # lazily for beta users, and always routes Composio through the Worker proxy (real key
 # server-side, tenants siloed), regardless of how the app was built.
 # See the /sync skill's "DEV-ONLY CAPABILITIES" section.
-for key in BrowserSubagentPath PerchRepoRoot BrowserSubagentSocketPath PerchLocalBrowserEnabled PerchBuilderEnabled PerchBrokerEnabled PerchWarmSidecarOnLaunch PerchComposioDirect; do
+for key in BrowserSubagentPath PerchRepoRoot BrowserSubagentSocketPath PerchLocalBrowserEnabled PerchBuilderEnabled PerchBrokerEnabled PerchWarmSidecarOnLaunch PerchComposioDirect PerchAgentV5Enabled PerchAgentPath PerchAgentBaseURL; do
     plutil -remove "$key" "$PLIST" 2>/dev/null || true
 done
 
