@@ -93,6 +93,7 @@ if [ ! -d "${SOURCE_APP}" ]; then
     echo "❌ Release app not found at ${SOURCE_APP}"
     exit 1
 fi
+prune_other_builds "${REPO_DIR}"
 
 echo "▶︎ Quitting any running Perch…"
 quit_perch
