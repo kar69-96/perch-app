@@ -320,15 +320,15 @@ struct MusicControlsView: View {
                 MusicManager.shared.toggleShuffle()
             }
         case .previous:
-            HoverButton(icon: "backward.fill", scale: .medium, sizeOverride: TransportButtonSize.skip) {
+            HoverButton(icon: "backward.fill", scale: .medium) {
                 MusicManager.shared.previousTrack()
             }
         case .playPause:
-            HoverButton(icon: musicManager.isPlaying ? "pause.fill" : "play.fill", scale: .large, sizeOverride: TransportButtonSize.playPause) {
+            HoverButton(icon: musicManager.isPlaying ? "pause.fill" : "play.fill", scale: .large) {
                 MusicManager.shared.togglePlay()
             }
         case .next:
-            HoverButton(icon: "forward.fill", scale: .medium, sizeOverride: TransportButtonSize.skip) {
+            HoverButton(icon: "forward.fill", scale: .medium) {
                 MusicManager.shared.nextTrack()
             }
         case .repeatMode:
@@ -348,14 +348,6 @@ struct MusicControlsView: View {
         case .none:
             Color.clear.frame(height: 1)
         }
-    }
-
-    /// Previous / play-pause / next sit a step larger than the other slot buttons
-    /// (30pt frame, body icon; play 40pt frame, largeTitle icon) so the core
-    /// transport controls are easy to hit.
-    private enum TransportButtonSize {
-        static let skip = HoverButton.Size(frame: 36, iconPointSize: 19)
-        static let playPause = HoverButton.Size(frame: 46, iconPointSize: 32)
     }
 
     private var repeatIcon: String {
@@ -478,7 +470,7 @@ struct NotchHomeView: View {
             )
 
             if Defaults[.showCalendar] {
-                CalendarView()
+                CalendarView(notchAlertCoordinator: companionManager.notchAlertCoordinator)
                     .frame(width: calendarColumnWidth)
                     .notchScrollRegion()
                     .environmentObject(vm)
