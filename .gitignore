@@ -42,3 +42,6 @@ dev-autologin.json
 /.claude/CLAUDE.md
 /.claude/skills
 /.claude/settings.local.json
+
+# Supabase CLI cache (linked project id)
+supabase/.temp/
