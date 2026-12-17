@@ -1,0 +1,37 @@
+# Basic checks on every PR and on main: the app's pure-logic unit tests and a
+# full unsigned Release build, so a compile error never reaches main, and a
+# check that the build adds no compiler warnings (scripts/check-build-warnings.sh).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: unit tests + Release build + warning lint
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use the newest Xcode on the runner
+        run: |
+          latest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$latest"
+          xcodebuild -version
+      - name: Unit tests (pure logic)
+        run: ./scripts/run-swift-tests.sh
+      - name: Release build (unsigned)
+        working-directory: perch
+        run: |
+          set -o pipefail
+          xcodebuild -project notch.xcodeproj -scheme notch -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build \
+            > "$RUNNER_TEMP/build.log" 2>&1 || { tail -80 "$RUNNER_TEMP/build.log"; exit 1; }
+          tail -5 "$RUNNER_TEMP/build.log"
+      - name: Lint (no new compiler warnings)
+        run: ./scripts/check-build-warnings.sh "$RUNNER_TEMP/build.log"
