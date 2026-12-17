@@ -1,16 +1,12 @@
 #!/bin/bash
 # Runs in each new perch-app worktree (devx create). Links the private agent
-# files in from the sibling perch-backend checkout. All three links are
-# gitignored: this repo is public and their targets are private.
+# files in from the sibling perch-backend checkout (all three links are
+# gitignored: this repo is public and their targets are private), then warms
+# the build.
 set -euo pipefail
 
 worktree="${DEVX_WORKTREE:-$(pwd)}"
 backend_agents="$(dirname "${DEVX_PRIMARY:-$worktree}")/perch-backend/app-internal"
-
-if [ ! -d "$backend_agents" ]; then
-  echo "devx setup: no $backend_agents; skipping the private agent links" >&2
-  exit 0
-fi
 
 link() {
   local link_path="$1" target="$2"
@@ -20,8 +16,36 @@ link() {
   echo "devx setup: linked ${link_path#"$worktree"/} -> $target" >&2
 }
 
-relative_agents="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' \
-  "$backend_agents" "$worktree")"
-link "$worktree/.agents" "$relative_agents"
-link "$worktree/AGENTS.md" ".agents/AGENTS.md"
-link "$worktree/.claude/CLAUDE.md" "../.agents/AGENTS.md"
+if [ -d "$backend_agents" ]; then
+  relative_agents="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' \
+    "$backend_agents" "$worktree")"
+  link "$worktree/.agents" "$relative_agents"
+  link "$worktree/AGENTS.md" ".agents/AGENTS.md"
+  link "$worktree/.claude/CLAUDE.md" "../.agents/AGENTS.md"
+else
+  echo "devx setup: no $backend_agents; skipping the private agent links" >&2
+fi
+
+# Warm the build so the first `devx start` is incremental, not a cold build:
+#   1. clone the most recently built sibling checkout's DerivedData (an APFS
+#      clone: instant, no extra disk), which roughly halves a cold build;
+#   2. finish the build in the background with the preview settings devx start
+#      uses. build-perch.sh waits for it if devx start runs first.
+# shellcheck source=../scripts/local-perch.sh
+source "$worktree/scripts/local-perch.sh"
+derived_data="$worktree/perch/build/DerivedData"
+if [ ! -d "$derived_data" ]; then
+  newest_derived_data="$(ls -td "$(dirname "${DEVX_PRIMARY:-$worktree}")"/perch-app*/perch/build/DerivedData 2>/dev/null \
+    | grep -v "^$derived_data\$" | head -1 || true)"
+  if [ -n "$newest_derived_data" ]; then
+    mkdir -p "$(dirname "$derived_data")"
+    cp -c -R "$newest_derived_data" "$derived_data"
+    echo "devx setup: cloned the build from ${newest_derived_data%/perch/build/DerivedData}" >&2
+  fi
+fi
+mkdir -p "$worktree/perch/build"
+nohup nice -n 10 xcodebuild build -project "$worktree/perch/notch.xcodeproj" -scheme notch \
+  -configuration Release -derivedDataPath "$derived_data" -destination 'platform=macOS,arch=arm64' \
+  "${PREVIEW_BUILD_SETTINGS[@]}" > "$worktree/perch/build/warm-build.log" 2>&1 &
+echo $! > "$(warm_build_pid_file "$worktree")"
+echo "devx setup: warming the build in the background (perch/build/warm-build.log)" >&2

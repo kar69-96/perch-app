@@ -75,20 +75,18 @@ security unlock-keychain -p "${KEYCHAIN_PW}" "${KEYCHAIN}" 2>/dev/null || true
 if [ "${PERCH_SKIP_BUILD:-0}" = "1" ] && [ -d "${SOURCE_APP}" ]; then
     echo "▶︎ PERCH_SKIP_BUILD=1 — reusing ${SOURCE_APP}"
 else
-    # Preview builds stay Release (see WHY RELEASE) but skip whole-module
-    # optimization. -Onone alone would switch Xcode to the Debug launcher-stub
-    # layout, so ENABLE_DEBUG_DYLIB=NO keeps one real executable.
-    PREVIEW_BUILD_SETTINGS=()
+    # Preview builds: see PREVIEW_BUILD_SETTINGS in local-perch.sh.
+    build_settings=()
     build_flavor="Release"
     if [ "${PERCH_PREVIEW:-0}" = "1" ]; then
-        PREVIEW_BUILD_SETTINGS=(SWIFT_COMPILATION_MODE=singlefile SWIFT_OPTIMIZATION_LEVEL=-Onone
-                                ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO)
+        build_settings=("${PREVIEW_BUILD_SETTINGS[@]}")
         build_flavor="Release, preview"
     fi
+    wait_for_warm_build "${REPO_DIR}"
     echo "▶︎ Building Perch (xcodebuild, ${build_flavor})…"
     xcodebuild build -project "${PROJECT}" -scheme "${SCHEME}" -configuration Release \
         -derivedDataPath "${DERIVED_DATA}" \
-        -destination 'platform=macOS,arch=arm64' ${PREVIEW_BUILD_SETTINGS[@]+"${PREVIEW_BUILD_SETTINGS[@]}"} 2>&1 \
+        -destination 'platform=macOS,arch=arm64' ${build_settings[@]+"${build_settings[@]}"} 2>&1 \
         | grep -E "error:|BUILD SUCCEEDED|BUILD FAILED" | tail -10
 fi
 if [ ! -d "${SOURCE_APP}" ]; then
