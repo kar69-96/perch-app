@@ -11,10 +11,18 @@ struct HoverButton: View {
     var icon: String
     var iconColor: Color = .primary
     var scale: Image.Scale = .medium
+    /// Icon point size in place of the one `scale` picks. The button's frame
+    /// still follows `scale`, so a larger icon never changes the layout.
+    var iconPointSize: CGFloat? = nil
     var action: () -> Void
     var contentTransition: ContentTransition = .symbolEffect;
     
     @State private var isHovering = false
+
+    private var iconFont: Font {
+        if let iconPointSize { return .system(size: iconPointSize) }
+        return scale == .large ? .largeTitle : .body
+    }
 
     var body: some View {
         let size = CGFloat(scale == .large ? 40 : 30)
@@ -32,7 +40,7 @@ struct HoverButton: View {
                             Image(systemName: icon)
                                 .foregroundColor(iconColor)
                                 .contentTransition(contentTransition)
-                                .font(scale == .large ? .largeTitle : .body)
+                                .font(iconFont)
                         }
                 }
         }
