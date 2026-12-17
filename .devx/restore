@@ -1,0 +1,25 @@
+#!/bin/bash
+# devx restore: put your normal Perch back after `devx start` replaced it with a
+# local build. Instant: the normal app was kept aside, nothing is rebuilt.
+set -euo pipefail
+
+repo="${DEVX_WORKTREE:-$(git rev-parse --show-toplevel)}"
+# shellcheck source=../scripts/local-perch.sh
+source "$repo/scripts/local-perch.sh"
+
+if [ ! -d "$SAVED_NORMAL_APP" ]; then
+    if [ -d "$INSTALL_APP" ] && ! is_local_build "$INSTALL_APP"; then
+        echo "devx restore: $INSTALL_APP is already your normal Perch."
+        exit 0
+    fi
+    echo "devx restore: no normal Perch was installed before the first local build," >&2
+    echo "so there is nothing to put back. Install the latest release DMG instead." >&2
+    exit 1
+fi
+
+quit_perch
+rm -rf "$INSTALL_APP"
+mv "$SAVED_NORMAL_APP" "$INSTALL_APP"
+mark_in_place_update
+open "$INSTALL_APP"
+echo "✅ Your normal Perch is back."
