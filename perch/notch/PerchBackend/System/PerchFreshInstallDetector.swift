@@ -40,9 +40,9 @@ enum PerchFreshInstallDetector {
     private static let fingerprintKey = "lastInstallFingerprint"
     private static let pendingUpdateKey = "pendingUpdateRelaunch"
 
-    /// PER-BUNDLE-ID state plist. The three flavors (Perch / Perch Dev / Perch
-    /// Beta) each keep their own fingerprint file — a single shared name meant
-    /// every launch of a DIFFERENT flavor overwrote the stored fingerprint, so
+    /// PER-BUNDLE-ID state plist. Each bundle id that has ever been installed on a
+    /// machine keeps its own fingerprint file — a single shared name meant
+    /// every launch of a DIFFERENT bundle id overwrote the stored fingerprint, so
     /// the next launch of the first flavor looked like a fresh download and had
     /// its identity wiped (Composio connections orphaned with it).
     private static var installStatePlistName: String {

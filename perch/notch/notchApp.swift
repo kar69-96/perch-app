@@ -510,8 +510,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // DEV: pre-warm the browser subagent right AFTER register() — warming spawns
         // the sidecar, and the app injects the install token register() caches (the
         // sidecar's OPENROUTER_API_KEY); warming before register races that to nil and
-        // the sidecar exits on MissingConfiguration. No-op in beta/release — gated by
-        // the dev-only PerchWarmSidecarOnLaunch flag inside warmUpIfConfigured().
+        // the sidecar exits on MissingConfiguration. No-op unless
+        // ProductToggles.warmSidecarOnLaunch is on (checked inside warmUpIfConfigured()).
         Task {
             await PerchInstallIdentity.shared.register()
             companionManager.browserSubagentManager.warmUpIfConfigured()
@@ -1004,9 +1004,9 @@ extension CGRect: @retroactive Hashable {
 }
 
 
-// MARK: - Dogfood auto-login (dev only)
+// MARK: - Dogfood auto-login (local builds only)
 
-/// A DEV-ONLY launch shortcut so a freshly (re)built local dogfood app lands
+/// A launch shortcut so a freshly (re)built local dogfood app lands
 /// straight in the main UI — logged into the developer's account, with no
 /// onboarding and no permission screens.
 ///
@@ -1018,7 +1018,7 @@ extension CGRect: @retroactive Hashable {
 ///
 /// Note: the live OS TCC grants (Accessibility / Screen Recording / Microphone)
 /// cannot be injected from a file — they must be granted once in System Settings.
-/// They persist for the stable-signed "Perch Dev" bundle across rebuilds, so this
+/// They persist for the stable-signed local build across rebuilds, so this
 /// only needs to skip the onboarding *screens*, not grant the capabilities.
 enum PerchDevBootstrap {
 

@@ -2,7 +2,7 @@
 //  PerchAgentManager.swift
 //  notch
 //
-//  The app-side owner of the v5 agent (dev-gated by PerchAgentV5Enabled):
+//  The app-side owner of the v5 agent (gated by ProductToggles.agentV5Enabled):
 //  keeps the service running and the channel connected, submits tasks to
 //  POST /receive, serves followups (screenshots automatically; permission
 //  requests through a consent card that NEVER auto-expires — the agent
@@ -17,11 +17,7 @@ import Foundation
 
 @MainActor
 final class PerchAgentManager: ObservableObject {
-    static let enabledFlagKey = "PerchAgentV5Enabled"
-
-    static var isEnabled: Bool {
-        AppBundleConfiguration.isFlagEnabled(forKey: enabledFlagKey)
-    }
+    static var isEnabled: Bool { ProductToggles.agentV5Enabled }
 
     /// The one pending consent card (agent-side queueing means at most one
     /// unanswered permission followup per task; across tasks we queue).

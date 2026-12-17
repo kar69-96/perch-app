@@ -1,0 +1,130 @@
+#!/bin/bash
+# devx release: cut a Perch release that reaches users.
+#
+#   version bump → signed DMG (scripts/package-release.sh) → GitHub release →
+#   appcast push (the moment installed apps start updating)
+#
+# Nothing public happens without typing "yes" at a prompt: once before the
+# version bump and GitHub release go out, once before the appcast push.
+# Runbook and key material: .agents/RELEASING.md.
+#
+# Usage: devx release [--version X.Y.Z] [--notes "release notes"]
+#   --version  defaults to the next patch version; the build number always +1
+#   --notes    GitHub release notes; defaults to the commit subjects since the
+#              last release tag
+set -euo pipefail
+
+repo="${DEVX_WORKTREE:-$(git rev-parse --show-toplevel)}"
+cd "$repo"
+
+pbxproj="perch/notch.xcodeproj/project.pbxproj"
+appcast="perch/updater/appcast.xml"
+dmg="dist/perch.dmg"
+release_repo="Useperch/perch-app"
+sidecar_source="${PERCH_SIDECAR_SOURCE:-$(dirname "$repo")/perch-backend/browser-subagent}"
+
+requested_version=""
+release_notes=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version) requested_version="$2"; shift 2 ;;
+    --notes) release_notes="$2"; shift 2 ;;
+    *) echo "devx release: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+
+die() { echo "❌ $*" >&2; exit 1; }
+confirm() {
+  local answer
+  printf '\n%s Type "yes" to continue: ' "$1"
+  read -r answer </dev/tty
+  [ "$answer" = "yes" ] || die "stopped; nothing more was published."
+}
+
+# The public-repo screen, run before every push: no tracked secret files, no
+# credential-shaped strings in what is about to leave the machine.
+screen_outgoing() {
+  local tracked_secrets outgoing_diff
+  tracked_secrets="$(git ls-files | grep -iE 'install-identity|dev-autologin|(^|/)\.env|\.dev\.vars|(^|/)support/' || true)"
+  [ -z "$tracked_secrets" ] || die "secret-looking files are tracked:\n$tracked_secrets"
+  outgoing_diff="$(git diff origin/main..main)"
+  if printf '%s' "$outgoing_diff" | grep -nE '^\+.*(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|xox[abp]-)'; then
+    die "the outgoing diff contains a credential-shaped string (above)."
+  fi
+  echo "▶︎ Outgoing to the PUBLIC repo:"
+  git log --oneline origin/main..main
+  git diff --stat origin/main..main
+}
+
+# ── Preflight ────────────────────────────────────────────────────────────────
+[ "$(git branch --show-current)" = "main" ] || die "run this from the main checkout (on branch main)."
+[ -z "$(git status --porcelain)" ] || die "the working tree is not clean."
+git fetch --quiet origin main
+[ "$(git rev-parse main)" = "$(git rev-parse origin/main)" ] \
+  || die "main is not identical to origin/main; pull or push first."
+[ -f "$HOME/.perch-release/sparkle_ed25519_key" ] || die "Sparkle key missing (~/.perch-release/sparkle_ed25519_key)."
+[ -f "$HOME/Library/Keychains/perchdev.keychain-db" ] || die "signing keychain missing (perchdev.keychain-db)."
+grep -q '^PERCH_WORKFLOW_SHARE_CLIENT_SECRET=.' .env 2>/dev/null \
+  || die ".env lacks PERCH_WORKFLOW_SHARE_CLIENT_SECRET (see .agents/env/README.md)."
+[ -f "$sidecar_source/run.sh" ] || die "no sidecar at $sidecar_source (set PERCH_SIDECAR_SOURCE)."
+backend_dir="$(cd "$sidecar_source/.." && pwd)"
+echo "▶︎ Sidecar: $sidecar_source ($(git -C "$backend_dir" branch --show-current 2>/dev/null || echo '?') @ $(git -C "$backend_dir" rev-parse --short HEAD 2>/dev/null || echo '?'))"
+gh auth status >/dev/null 2>&1 || die "gh is not authenticated."
+echo "   If this release depends on Worker changes, they must already be deployed"
+echo "   (check: cd $backend_dir/worker && npx wrangler deployments list | head)."
+
+# ── 1. Version ───────────────────────────────────────────────────────────────
+current_version="$(grep -m1 -oE 'MARKETING_VERSION = [0-9.]+' "$pbxproj" | grep -oE '[0-9.]+$')"
+current_build="$(grep -m1 -oE 'CURRENT_PROJECT_VERSION = [0-9]+' "$pbxproj" | grep -oE '[0-9]+$')"
+if [ -n "$requested_version" ]; then
+  next_version="$requested_version"
+else
+  next_version="$(echo "$current_version" | awk -F. '{ $NF = $NF + 1; print }' OFS=.)"
+fi
+next_build=$((current_build + 1))
+echo "▶︎ Version: $current_version (build $current_build) → $next_version (build $next_build)"
+confirm "Bump to v$next_version (build $next_build) and package it?"
+
+sed -i '' -E "s/MARKETING_VERSION = [0-9.]+;/MARKETING_VERSION = $next_version;/; s/CURRENT_PROJECT_VERSION = [0-9]+;/CURRENT_PROJECT_VERSION = $next_build;/" "$pbxproj"
+git add "$pbxproj"
+git commit -q -m "[perch-app][chore] bump to v$next_version (build $next_build)"
+
+# ── 2. Package ───────────────────────────────────────────────────────────────
+# A half-built dist/ must never be publishable: remove it if packaging fails.
+trap 'rm -rf dist; echo "packaging failed; dist/ removed. The bump commit is local only (git reset --hard origin/main to drop it)." >&2' ERR
+PERCH_SIDECAR_SOURCE="$sidecar_source" ./scripts/package-release.sh
+./scripts/verify-release-config.sh "$dmg"
+trap - ERR
+
+if [ -z "$release_notes" ]; then
+  last_tag="$(git describe --tags --abbrev=0 origin/main 2>/dev/null || true)"
+  release_notes="$(git log --no-merges --format='- %s' ${last_tag:+"$last_tag"..}HEAD~1 | grep -v 'appcast\|bump to v' | head -30)"
+fi
+
+# ── 3. Gate 1: the GitHub release ────────────────────────────────────────────
+echo
+echo "▶︎ DMG: $dmg ($(du -h "$dmg" | cut -f1))"
+echo "▶︎ Appcast entry (not pushed yet):"
+git --no-pager diff -- "$appcast"
+echo "▶︎ Release notes:"
+echo "$release_notes"
+screen_outgoing
+confirm "Push the version bump to PUBLIC main and publish GitHub release v$next_version with this DMG?"
+git push --quiet origin main
+gh release create "v$next_version" "$dmg" --repo "$release_repo" --target main \
+  --title "Perch v$next_version" --notes "$release_notes"
+
+# ── 4. Gate 2: the appcast (users start updating) ────────────────────────────
+git add "$appcast"
+git commit -q -m "[perch-app][chore] appcast entry for v$next_version (build $next_build)"
+screen_outgoing
+confirm "Push the appcast to PUBLIC main? Installed apps start updating to v$next_version."
+git push --quiet origin main
+
+# ── 5. Verify ────────────────────────────────────────────────────────────────
+gh release view "v$next_version" --repo "$release_repo" --json assets --jq '.assets[].name'
+if curl -fsS "https://raw.githubusercontent.com/$release_repo/main/$appcast" | grep -q "<sparkle:version>$next_build</sparkle:version>"; then
+  echo "✅ v$next_version is live in the appcast."
+else
+  echo "⚠️  The raw appcast does not show build $next_build yet (raw.githubusercontent caches ~5 min); re-check shortly."
+fi

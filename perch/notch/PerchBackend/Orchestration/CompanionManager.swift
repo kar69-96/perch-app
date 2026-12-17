@@ -233,7 +233,7 @@ final class CompanionManager: ObservableObject {
     /// tagged by Claude with [BACKGROUND_TASK:...] are routed here.
     let browserSubagentManager = BrowserSubagentManager()
 
-    /// Owns the v5 agent service (dev-gated by PerchAgentV5Enabled). When the
+    /// Owns the v5 agent service (gated by ProductToggles.agentV5Enabled). When the
     /// flag is on, [BACKGROUND_TASK:…] work routes here instead of the sidecar.
     let perchAgentManager = PerchAgentManager()
     /// The v5 consent card (tool connection / action consent). Mirrored from the
@@ -1580,20 +1580,20 @@ final class CompanionManager: ObservableObject {
         """
     }
 
-    /// A system-prompt suffix that teaches the intent gate about the DEV-ONLY `build`
+    /// A system-prompt suffix that teaches the intent gate about the `build`
     /// capability: Perch can MAKE a brand-new custom tool (a tracker, widget, small web app,
     /// or a script that processes files), not only act on apps that already exist. Without
     /// this, "build me a tracker" reads as ambiguous and the gate asks "which app?" — because
     /// its whole world is *existing* apps — so the request never reaches the `build` tool in
-    /// the agent loop (the failure this fixes). Emitted ONLY when the `PerchBuilderEnabled`
-    /// flag is on (dev builds); in beta the tool isn't registered, so promising to build
-    /// something would strand the request in an agent loop that can't fulfill it.
+    /// the agent loop (the failure this fixes). Emitted ONLY when
+    /// `ProductToggles.builderEnabled` is on; otherwise the tool isn't registered, so promising
+    /// to build something would strand the request in an agent loop that can't fulfill it.
     ///
     /// Deliberately general: it covers the whole class of "build/make me a <custom thing>"
     /// requests, not water-tracking specifically — the fix is that the gate now knows Perch
     /// can be the app, so any such request routes to a build background task.
     private static func builderCapabilityPromptClause() -> String {
-        guard AppBundleConfiguration.isFlagEnabled(forKey: "PerchBuilderEnabled") else {
+        guard ProductToggles.builderEnabled else {
             return ""
         }
         return """

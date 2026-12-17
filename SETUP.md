@@ -86,6 +86,8 @@ In short:
 ```
 
 If it reports a missing signing identity, run `./scripts/setup-signing-identity.sh` once first.
+The script installs the build to `/Applications/Perch.app` (replacing any Perch already there)
+and launches it.
 This path needs the full **Xcode** (macOS 14.2+) — the asset catalogs need Xcode's tooling, so the
 Command Line Tools alone aren't enough.
 

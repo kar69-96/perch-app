@@ -95,8 +95,8 @@ final class BrowserSubagentProcessSupervisor {
     /// (pip install of the full dependency set — ~15 s cached, minutes on a slow
     /// network). The previous 8 s window killed the very first background task
     /// after every update — silently: no agent run, no connect card — while the
-    /// sidecar finished booting moments later. Dev masked this by pre-warming
-    /// (PerchWarmSidecarOnLaunch); beta spawns lazily and paid it on first use.
+    /// sidecar finished booting moments later. The sidecar spawns lazily, so the
+    /// first background task pays this cost (unless `ProductToggles.warmSidecarOnLaunch`).
     private static let socketAppearanceTimeoutSeconds = 180.0
     private static let socketPollIntervalSeconds = 0.1
 
@@ -112,58 +112,6 @@ final class BrowserSubagentProcessSupervisor {
     /// key never ships in the sidecar binary.
     private static let workerBaseURL = AppBundleConfiguration.stringValue(forKey: "WorkerBaseURL")
         ?? "https://your-worker-name.your-subdomain.workers.dev"
-
-    /// Whether this build opted into the DEV-ONLY on-computer browser lane, via the
-    /// Info.plist `PerchLocalBrowserEnabled` flag. Dev builds set it; the signed release
-    /// strips it, so it is false (the safe default) for beta users — the sidecar then
-    /// never registers the browser tool and no local Chrome is launched.
-    private static var isLocalBrowserEnabled: Bool {
-        guard let raw = AppBundleConfiguration.stringValue(forKey: "PerchLocalBrowserEnabled") else {
-            return false
-        }
-        return ["1", "true", "yes", "on"].contains(raw.lowercased())
-    }
-
-    /// Whether this build opted into the DEV-ONLY `build` tool (the coding subagent), via the
-    /// Info.plist `PerchBuilderEnabled` flag. Dev builds set it; the signed release strips it,
-    /// so it is false (the safe default) for beta users — the sidecar then never registers the
-    /// `build` tool, and no model-written code is ever executed on a user's machine.
-    private static var isBuilderEnabled: Bool {
-        guard let raw = AppBundleConfiguration.stringValue(forKey: "PerchBuilderEnabled") else {
-            return false
-        }
-        return ["1", "true", "yes", "on"].contains(raw.lowercased())
-    }
-
-    /// Whether this build opted into the DEV-ONLY capability broker, via the Info.plist
-    /// `PerchBrokerEnabled` flag.
-    ///
-    /// The broker is the one door OUT of the build sandbox: with it on, a built project's
-    /// own code can ask Perch to drive the logged-in browser, call a connected app, or
-    /// notify the user. Deliberately a SEPARATE flag from `PerchBuilderEnabled` — running
-    /// model-written code and letting that code act with the user's accounts are different
-    /// risks, and the second has to be switchable off on its own.
-    ///
-    /// The signed release strips it, so it is false for beta users: no socket is bound and
-    /// the sandbox environment carries no broker handle at all.
-    private static var isBrokerEnabled: Bool {
-        guard let raw = AppBundleConfiguration.stringValue(forKey: "PerchBrokerEnabled") else {
-            return false
-        }
-        return ["1", "true", "yes", "on"].contains(raw.lowercased())
-    }
-
-    /// Whether this build reaches Composio DIRECTLY instead of through the Worker
-    /// proxy, via the Info.plist `PerchComposioDirect` flag. DEV-ONLY: dev builds
-    /// (`build-perch-dev.sh`) set it so the app injects NO Composio env and the
-    /// sidecar uses its own isolated dev key from `browser-subagent/.env` — dev's
-    /// Composio project never touches beta's. The signed release never sets it
-    /// (and `verify-release-config.sh` asserts its absence), so beta keeps routing
-    /// every Composio call through the Worker (real project key stays server-side,
-    /// tenants stay siloed).
-    private static var isComposioDirect: Bool {
-        AppBundleConfiguration.isFlagEnabled(forKey: "PerchComposioDirect")
-    }
 
     private var sidecarProcess: Process?
 
@@ -265,9 +213,9 @@ final class BrowserSubagentProcessSupervisor {
         //
         // NOTE: the app must be able to exec run.sh from `sidecarDirectory`. macOS
         // denies this app's child `exec`/read of files under a protected folder
-        // (e.g. ~/Downloads), so a DEV build must NOT point BrowserSubagentPath at a
-        // repo checkout that lives there — build-perch-dev.sh stages the sidecar into
-        // a non-protected dir (~/.perch-dev-sidecar) and points here at the copy.
+        // (e.g. ~/Downloads), so BrowserSubagentPath must never point at a repo
+        // checkout that lives there — builds bundle the sidecar into the app's
+        // Resources instead (scripts/build-perch.sh, scripts/package-release.sh).
         // Keeping the sidecar the app's own child is what lets its `osascript` Apple
         // Events persist their Automation grant (a detached sidecar re-prompts forever).
         let quotedDirectory = Self.shellQuote(sidecarDirectory)
@@ -298,12 +246,10 @@ final class BrowserSubagentProcessSupervisor {
             // default entity would commingle users' connected accounts (the
             // sidecar refuses to enable Composio in that case, see config.py).
             //
-            // EXCEPT on the dev line (`isComposioDirect`): there we inject NOTHING,
-            // so the sidecar falls back to its own `browser-subagent/.env` — a
-            // separate dev Composio project key — and its SDK talks to Composio
-            // DIRECTLY. That keeps dev's Composio fully isolated from beta's, and
-            // is why the local Worker needs no Composio proxy for dev.
-            if !Self.isComposioDirect, let installId = PerchInstallIdentity.currentInstallId() {
+            // EXCEPT with `ProductToggles.composioDirect`: then we inject NOTHING,
+            // so the sidecar falls back to its own `browser-subagent/.env` key and
+            // its SDK talks to Composio DIRECTLY.
+            if !ProductToggles.composioDirect, let installId = PerchInstallIdentity.currentInstallId() {
                 environment["COMPOSIO_BASE_URL"] = "\(Self.workerBaseURL)/composio"
                 environment["COMPOSIO_API_KEY"] = installToken
                 environment["COMPOSIO_USER_ID"] = installId
@@ -311,13 +257,12 @@ final class BrowserSubagentProcessSupervisor {
         }
 
         // When the sidecar runs from the read-only, code-signed app bundle (the
-        // release/beta build, where package-release.sh copied it into Resources),
+        // build-perch.sh and package-release.sh both copy it into Resources),
         // run.sh CANNOT create its .venv / download Chromium next to the source —
         // writing into the bundle would fail and would break the code signature.
         // Point run.sh's mutable state at the writable support dir instead; run.sh
-        // reads PERCH_SIDECAR_STATE_DIR. A dev build points BrowserSubagentPath at a
-        // staged copy in ~/.perch-dev-sidecar (not the bundle, not ~/Downloads), so
-        // this stays unset there and .venv lives in-place beside the staged copy.
+        // reads PERCH_SIDECAR_STATE_DIR. A sidecar outside the bundle (an explicit
+        // BrowserSubagentPath) keeps its .venv in place beside its own source.
         if sidecarDirectory.hasPrefix(Bundle.main.bundlePath) {
             environment["PERCH_SIDECAR_STATE_DIR"] = PerchSupportPaths.directory("sidecar").path
         }
@@ -329,38 +274,28 @@ final class BrowserSubagentProcessSupervisor {
         // ComposioManifestReader + ActiveIntegrationsStore in the notch UI.
         environment["PERCH_SUPPORT_DIRECTORY"] = PerchSupportPaths.supportDirectoryURL.path
 
-        // The on-computer browser lane (local Playwright / Chrome) is DEV-ONLY. Enable
-        // it in the sidecar ONLY when this build opted in via the Info.plist flag —
-        // dev builds set PerchLocalBrowserEnabled (see build-perch-dev.sh); the signed
-        // release strips it (see package-release.sh). Absent/false → the sidecar never
-        // registers the browser tool, so no local Chrome is launched for beta users.
-        if Self.isLocalBrowserEnabled {
+        // The on-computer browser lane (local Playwright / Chrome) is a product toggle.
+        // Off → the sidecar never registers the browser tool, so no local Chrome launches.
+        if ProductToggles.localBrowserEnabled {
             environment["PERCH_LOCAL_BROWSER_ENABLED"] = "1"
         }
 
-        // The `build` tool (the coding subagent, which WRITES AND EXECUTES CODE) is DEV-ONLY,
-        // gated exactly like the browser lane above. Dev builds set PerchBuilderEnabled (see
-        // build-perch-dev.sh); the signed release strips it (see package-release.sh).
-        // Absent/false → the sidecar never registers the `build` tool and drops its bullet
-        // from the prompt, so a beta user's machine never runs model-written code.
-        if Self.isBuilderEnabled {
+        // The `build` tool (the coding subagent, which WRITES AND EXECUTES CODE) is gated
+        // exactly like the browser lane above. Off → the sidecar never registers the `build`
+        // tool and drops its bullet from the prompt, so no model-written code runs.
+        // With it on, the builder uses the sidecar's default provider (OpenRouter through the
+        // Worker); BUILDER_MODEL_PROVIDER in browser-subagent/.env can move it for local runs.
+        if ProductToggles.builderEnabled {
             environment["PERCH_BUILDER_ENABLED"] = "1"
-            // In a DEV build the coding subagent's model runs on the developer's own Claude
-            // subscription (via the logged-in `claude` CLI's Keychain token) instead of spending
-            // OpenRouter credit — so dev can iterate freely. This ONLY moves the builder
-            // subagent's model; the main agent still uses the ONE policy through the Worker. The
-            // signed release strips PerchBuilderEnabled entirely, so this is never set in beta,
-            // where the builder would fall back to the OpenRouter/Worker provider anyway.
-            environment["BUILDER_MODEL_PROVIDER"] = "claude_cli"
         }
 
-        // The capability broker is DEV-ONLY and gated on its OWN flag, not the builder's:
+        // The capability broker is gated on its OWN toggle, not the builder's:
         // a project running sandboxed code is one risk, that code acting with the user's
         // accounts is another. Absent/false → open_broker_session returns nil, no socket is
         // bound, the client shim is never staged, and PERCH_BROKER_SOCKET never enters a
         // sandboxed command's environment. The door is not built, rather than built and
         // refusing.
-        if Self.isBrokerEnabled {
+        if ProductToggles.brokerEnabled {
             environment["PERCH_BROKER_ENABLED"] = "1"
         }
 

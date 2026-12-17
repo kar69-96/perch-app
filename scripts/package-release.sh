@@ -15,14 +15,13 @@ set -euo pipefail
 # Apple Developer Program membership, a Developer ID cert, and notarization.
 #
 # What it does:
-#   1. Fresh Release xcodebuild into its OWN DerivedData (never the dev one —
-#      build-perch-dev.sh rebrands its Release product to "Perch Dev.app" in
-#      place, so dev DerivedData must never be packaged).
+#   1. Fresh Release xcodebuild into its OWN DerivedData (never the one
+#      build-perch.sh uses, so a local build's product is never packaged).
 #   2. Copies Perch.app to a staging dir (originals stay untouched).
 #   3. Clears machine-specific Info.plist paths (BrowserSubagentPath,
-#      PerchRepoRoot, BrowserSubagentSocketPath) so an installed app uses its
-#      fallbacks (state → ~/.perch-support). Defensive: the committed
-#      Info.plist doesn't carry them; only dev builds inject them.
+#      PerchRepoRoot, BrowserSubagentSocketPath, PerchAgentPath,
+#      PerchAgentBaseURL) so an installed app uses its fallbacks (state →
+#      ~/.perch-support). Defensive: the committed Info.plist doesn't carry them.
 #   4. Bundles the browser-subagent sidecar source into Contents/Resources —
 #      same seam BrowserSubagentProcessSupervisor resolves. Its venv +
 #      Chromium are provisioned at first agent use into the writable support
@@ -54,7 +53,7 @@ set -euo pipefail
 #   PERCH_RELEASE_NOTES_HTML=<html>  appcast release notes body (default links
 #                                    to the GitHub release page)
 #   PERCH_SIDECAR_SOURCE=<dir>       sidecar source (default: sibling backend
-#                                    repo ../beta-backend-perch/browser-subagent)
+#                                    repo ../perch-backend/browser-subagent)
 #   PERCH_ALLOW_NO_SIDECAR=1         package without the sidecar (agent feature
 #                                    will be unavailable in the shipped app)
 #   PERCH_SIGN_KEYCHAIN_PASSWORD     perchdev keychain password (default: perch)
@@ -109,18 +108,7 @@ cp -R "$SOURCE_APP" "$APP_COPY"
 # ── 3. Clear machine-specific Info.plist paths ───────────────────────────────
 echo "▶︎ Clearing machine-specific Info.plist paths…"
 PLIST="$APP_COPY/Contents/Info.plist"
-# PerchLocalBrowserEnabled is the DEV-ONLY on-computer browser opt-in,
-# PerchBuilderEnabled is the DEV-ONLY `build` tool (the coding subagent that writes and
-# EXECUTES code) opt-in, PerchBrokerEnabled is the DEV-ONLY capability broker (the door out
-# of the build sandbox, through which model-written code can ask Perch to act with the
-# user's accounts), PerchWarmSidecarOnLaunch is the DEV-ONLY eager-sidecar-warm flag,
-# and PerchComposioDirect is the DEV-ONLY "reach Composio directly with the dev key"
-# flag — all stripped here so a release NEVER enables the local browser lane, never runs
-# model-written code on a user's machine, never binds a broker socket, spawns the sidecar
-# lazily for beta users, and always routes Composio through the Worker proxy (real key
-# server-side, tenants siloed), regardless of how the app was built.
-# See the /sync skill's "DEV-ONLY CAPABILITIES" section.
-for key in BrowserSubagentPath PerchRepoRoot BrowserSubagentSocketPath PerchLocalBrowserEnabled PerchBuilderEnabled PerchBrokerEnabled PerchWarmSidecarOnLaunch PerchComposioDirect PerchAgentV5Enabled PerchAgentPath PerchAgentBaseURL; do
+for key in BrowserSubagentPath PerchRepoRoot BrowserSubagentSocketPath PerchAgentPath PerchAgentBaseURL; do
     plutil -remove "$key" "$PLIST" 2>/dev/null || true
 done
 
@@ -142,7 +130,7 @@ else
 fi
 
 # ── 4. Bundle the sidecar (open-core seam) ───────────────────────────────────
-SIDECAR_SOURCE="${PERCH_SIDECAR_SOURCE:-$REPO_DIR/../beta-backend-perch/browser-subagent}"
+SIDECAR_SOURCE="${PERCH_SIDECAR_SOURCE:-$REPO_DIR/../perch-backend/browser-subagent}"
 if [ -f "$SIDECAR_SOURCE/run.sh" ]; then
     echo "▶︎ Bundling sidecar from $SIDECAR_SOURCE → Contents/Resources/browser-subagent…"
     DEST_SIDECAR="$APP_COPY/Contents/Resources/browser-subagent"
