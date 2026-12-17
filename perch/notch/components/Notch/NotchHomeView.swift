@@ -335,8 +335,6 @@ struct MusicControlsView: View {
             HoverButton(icon: repeatIcon, iconColor: repeatIconColor, scale: .medium) {
                 MusicManager.shared.toggleRepeat()
             }
-        case .volume:
-            VolumeControlView()
         case .favorite:
             FavoriteControlButton()
         case .goBackward:
@@ -400,97 +398,6 @@ private extension Array where Element == MusicControlButton {
     }
 }
 
-// MARK: - Volume Control View
-
-struct VolumeControlView: View {
-    @ObservedObject var musicManager = MusicManager.shared
-    @State private var volumeSliderValue: Double = 0.5
-    @State private var dragging: Bool = false
-    @State private var showVolumeSlider: Bool = false
-    @State private var lastVolumeUpdateTime: Date = Date.distantPast
-    private let volumeUpdateThrottle: TimeInterval = 0.1
-    
-    var body: some View {
-        HStack(spacing: 4) {
-            Button(action: {
-                if musicManager.volumeControlSupported {
-                    withAnimation(.easeInOut(duration: 0.12)) {
-                        showVolumeSlider.toggle()
-                    }
-                }
-            }) {
-                Image(systemName: volumeIcon)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(musicManager.volumeControlSupported ? .white : .gray)
-            }
-            .buttonStyle(PlainButtonStyle())
-            .disabled(!musicManager.volumeControlSupported)
-            .frame(width: 24)
-
-            if showVolumeSlider && musicManager.volumeControlSupported {
-                CustomSlider(
-                    value: $volumeSliderValue,
-                    range: 0.0...1.0,
-                    color: .white,
-                    dragging: $dragging,
-                    lastDragged: .constant(Date.distantPast),
-                    onValueChange: { newValue in
-                        MusicManager.shared.setVolume(to: newValue)
-                    },
-                    onDragChange: { newValue in
-                        let now = Date()
-                        if now.timeIntervalSince(lastVolumeUpdateTime) > volumeUpdateThrottle {
-                            MusicManager.shared.setVolume(to: newValue)
-                            lastVolumeUpdateTime = now
-                        }
-                    }
-                )
-                .frame(width: 48, height: 8)
-                .transition(.scale.combined(with: .opacity))
-            }
-        }
-        .clipped()
-        .onReceive(musicManager.$volume) { volume in
-            if !dragging {
-                volumeSliderValue = volume
-            }
-        }
-        .onReceive(musicManager.$volumeControlSupported) { supported in
-            if !supported {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    showVolumeSlider = false
-                }
-            }
-        }
-        .onChange(of: showVolumeSlider) { _, isShowing in
-            if isShowing {
-                // Sync volume from app when slider appears
-                Task {
-                    await MusicManager.shared.syncVolumeFromActiveApp()
-                }
-            }
-        }
-        .onDisappear {
-            // volumeUpdateTask?.cancel() // No longer needed
-        }
-    }
-    
-    
-    private var volumeIcon: String {
-        if !musicManager.volumeControlSupported {
-            return "speaker.slash"
-        } else if volumeSliderValue == 0 {
-            return "speaker.slash.fill"
-        } else if volumeSliderValue < 0.33 {
-            return "speaker.1.fill"
-        } else if volumeSliderValue < 0.66 {
-            return "speaker.2.fill"
-        } else {
-            return "speaker.3.fill"
-        }
-    }
-}
-
 // MARK: - Main View
 
 struct NotchHomeView: View {
@@ -504,8 +411,11 @@ struct NotchHomeView: View {
     @ObservedObject var serviceConnectionOfferCoordinator: ServiceConnectionOfferCoordinator
     let albumArtNamespace: Namespace.ID
 
+    /// Only PROACTIVE "connect this?" nags render here. An agent-driven request
+    /// renders on the asking agent's stage in the Agents tab, so the user can see
+    /// which agent is blocked and on what.
     private var currentConnectionOffer: ServiceConnectionOffer? {
-        serviceConnectionOfferCoordinator.currentOffer
+        serviceConnectionOfferCoordinator.homeSurfaceOffer
     }
 
     private var isNotchAlertVisible: Bool {
@@ -529,15 +439,6 @@ struct NotchHomeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // simplified: use a straightforward opacity transition
         .transition(.opacity)
-        // Auto-open the notch when a running task needs a connection, so the connect
-        // card is visible immediately instead of collapsed in the closed notch. Only
-        // for agent-driven requests (a blocking gate the user's task depends on) — a
-        // proactive "connect this?" nag must never force the notch open.
-        .onChange(of: currentConnectionOffer) { _, newOffer in
-            if newOffer != nil, serviceConnectionOfferCoordinator.isCurrentOfferAgentDriven {
-                vm.open()
-            }
-        }
     }
 
     private var shouldShowCamera: Bool {
@@ -571,9 +472,7 @@ struct NotchHomeView: View {
             if Defaults[.showCalendar] {
                 CalendarView(notchAlertCoordinator: companionManager.notchAlertCoordinator)
                     .frame(width: calendarColumnWidth)
-                    .onHover { isHovering in
-                        vm.isHoveringCalendar = isHovering
-                    }
+                    .notchScrollRegion()
                     .environmentObject(vm)
                     .environment(\.notchCalendarDisplayMode, isNotchCenterSurfaceVisible ? .notificationCompact : .expanded)
                     .transition(.opacity)
@@ -612,6 +511,36 @@ struct NotchHomeView: View {
                         }
                     )
                     .frame(width: confirmationBandWidth, height: geometry.size.height)
+                    .position(
+                        x: geometry.size.width / 2,
+                        y: geometry.size.height / 2
+                    )
+                }
+            } else if let agentPermissionRequest = companionManager.pendingAgentPermissionRequest {
+                // The v5 agent's consent card (tool connection or action
+                // consent). Unlike the sidecar confirmation above it never
+                // auto-expires — the agent waits for the user, however long
+                // that takes. Rendered with the same card the sidecar uses.
+                GeometryReader { geometry in
+                    let permissionBandWidth = max(
+                        0,
+                        geometry.size.width - albumArtReservedWidth - trailingReservedWidth
+                    )
+                    NotchAgentConfirmationContentView(
+                        confirmation: PendingBrowserSubagentConfirmation(
+                            id: agentPermissionRequest.followupId,
+                            subagentId: agentPermissionRequest.taskId,
+                            description: "\(agentPermissionRequest.toolName) — \(agentPermissionRequest.reason)",
+                            tier: agentPermissionRequest.isDestructive ? "destructive" : "external"
+                        ),
+                        onApprove: {
+                            companionManager.respondToAgentPermissionRequest(granted: true)
+                        },
+                        onDeny: {
+                            companionManager.respondToAgentPermissionRequest(granted: false)
+                        }
+                    )
+                    .frame(width: permissionBandWidth, height: geometry.size.height)
                     .position(
                         x: geometry.size.width / 2,
                         y: geometry.size.height / 2
@@ -1027,11 +956,14 @@ struct CustomSlider: View {
 
 // MARK: - Connect Offer Surface
 
-/// Agent-driven "Connect [Service] to Perch?" prompt for the open-notch home row.
-/// A running background task paused at a connection gate needs a Composio/native app
-/// connected to proceed; this surface lets the user connect it (Yes) or decline (Not
-/// now → the task falls back to driving the site itself). Modeled on
-/// NotchAlertContentView so it matches the existing open-notch surface styling.
+/// The proactive "Connect [Service] to Perch?" prompt for the open-notch home row —
+/// the nag raised when the user dwells on a service Perch could act on. The user can
+/// connect it (Yes) or decline (Not now). Modeled on NotchAlertContentView so it
+/// matches the existing open-notch surface styling.
+///
+/// A connect an AGENT needs (`connect_app`) does NOT render here — it renders on that
+/// agent's stage in the Agents tab (`AgentConnectCardView`), so the user sees which
+/// agent is blocked and on what.
 ///
 /// Minimal by design: the idle (offer) state shows the two buttons; while the connect
 /// runs we show a plain status line (no shimmer/dots) and the surface auto-hides when
@@ -1065,6 +997,7 @@ struct NotchConnectionOfferContentView: View {
                 .minimumScaleFactor(0.72)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity)
+                .textSelection(.enabled)
 
             Text(subheaderText)
                 .font(.system(size: 13, weight: .medium))
@@ -1073,6 +1006,7 @@ struct NotchConnectionOfferContentView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity)
+                .textSelection(.enabled)
 
             // Buttons only while the offer is live; once connecting/connected/failed
             // the coordinator drives the outcome and clears the surface.
@@ -1130,33 +1064,9 @@ struct NotchConnectionOfferContentView: View {
         }
     }
 
-    private var headerText: String {
-        switch connectState {
-        case .idle:
-            return "Connect \(offer.displayName) to Perch?"
-        case .connecting:
-            return "Connecting \(offer.displayName)…"
-        case .connected:
-            return "\(offer.displayName) connected"
-        case .failed:
-            return "Couldn't connect \(offer.displayName)"
-        }
-    }
+    private var headerText: String { offer.headline(for: connectState) }
 
-    private var subheaderText: String {
-        switch connectState {
-        case .idle:
-            return offer.capabilityHint ?? "so Perch can finish your task"
-        case .connecting:
-            return offer.kind == .composio
-                ? "Finish signing in — I opened it in your browser."
-                : "Turning it on…"
-        case .connected:
-            return "All set — Perch can use it now."
-        case .failed:
-            return "No changes made — I'll handle it in the browser instead."
-        }
-    }
+    private var subheaderText: String { offer.detail(for: connectState) }
 }
 
 /// The center-band card for a background agent's confirmation gate — the sidecar
@@ -1199,6 +1109,7 @@ struct NotchAgentConfirmationContentView: View {
                 .minimumScaleFactor(0.85)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity)
+                .textSelection(.enabled)
 
             HStack(spacing: 8) {
                 Button(action: onDeny) {

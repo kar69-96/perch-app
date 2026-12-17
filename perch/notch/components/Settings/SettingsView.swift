@@ -483,7 +483,7 @@ struct HUD: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Replace system HUD")
                             .font(.headline)
-                        Text("Replaces the standard macOS volume, display brightness, and keyboard brightness HUDs with a custom design.")
+                        Text("Replaces the standard macOS display brightness and keyboard brightness HUDs with a custom design.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -693,7 +693,7 @@ struct Media: View {
             } header: {
                 Text("Media controls")
             }  footer: {
-                Text("Customize which controls appear in the music player. Volume expands when active.")
+                Text("Customize which controls appear in the music player.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

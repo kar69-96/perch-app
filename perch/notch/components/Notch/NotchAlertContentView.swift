@@ -38,6 +38,7 @@ struct NotchAlertContentView: View {
                     .minimumScaleFactor(0.72)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity)
+                    .textSelection(.enabled)
 
                 if !alert.subheader.isEmpty {
                     Text(alert.subheader)
@@ -47,6 +48,7 @@ struct NotchAlertContentView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity)
+                        .textSelection(.enabled)
                 }
 
                 Button(action: onAction) {

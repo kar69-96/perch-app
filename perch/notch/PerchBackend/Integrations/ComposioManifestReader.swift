@@ -22,6 +22,19 @@
 
 import Foundation
 
+/// One entry of the manifest's `connectable_toolkits` — the FULL usage-sorted
+/// catalog of apps Composio can authorize (written by the sidecar, schema v7+).
+/// This is what lets the integrations picker offer every Composio app instead of
+/// only the curated `ServiceCatalog`.
+struct ComposioConnectableToolkit: Equatable {
+    /// Lowercased Composio toolkit slug, valid as a `--connect` target.
+    let slug: String
+    /// Composio's display name for the app ("Google Sheets").
+    let displayName: String
+    /// The app's logo URL as reported by Composio's catalog, when it carried one.
+    let logoURLString: String?
+}
+
 /// A snapshot of the manifest's integration-relevant fields.
 struct ComposioManifestState: Equatable {
     /// Whether the manifest file exists yet (the sidecar has probed at least once).
@@ -34,12 +47,20 @@ struct ComposioManifestState: Equatable {
     /// integrations UI to show distinct, professional icons instead of
     /// generic favicons or monograms.
     let toolkitLogos: [String: String]
+    /// Every app Composio can authorize (usage-sorted, from the manifest's
+    /// `connectable_toolkits`). Empty on a pre-v7 manifest or when the sidecar's
+    /// catalog fetch failed — the picker then degrades to the curated catalog.
+    let connectableToolkits: [ComposioConnectableToolkit]
+    /// Toolkit slug -> logo URL for the connectable catalog above, precomputed at
+    /// parse time so per-icon lookups don't scan the ~1000-entry array.
+    let connectableToolkitLogos: [String: String]
 
     /// Composio can actually run a connect flow right now.
     var composioAvailable: Bool { manifestPresent && composioEnabled }
 
     static let absent = ComposioManifestState(
-        manifestPresent: false, composioEnabled: false, connectedToolkitSlugs: [], toolkitLogos: [:]
+        manifestPresent: false, composioEnabled: false, connectedToolkitSlugs: [],
+        toolkitLogos: [:], connectableToolkits: [], connectableToolkitLogos: [:]
     )
 }
 
@@ -65,6 +86,13 @@ final class ComposioManifestReader {
             manifestFileURL: PerchSupportPaths.file("composio-manifest.json")
         )
     }
+
+    /// A process-wide reader for call sites that can't hold an injected instance
+    /// (e.g. static per-icon logo resolution). Sharing one reader means the
+    /// modification-date cache actually applies — a fresh `standard()` reader
+    /// re-parses the manifest on every call, which got expensive once the manifest
+    /// started carrying the full ~1000-app connectable catalog.
+    static let shared = ComposioManifestReader.standard()
 
     /// Current manifest state, re-reading from disk only when the file's
     /// modification date has changed since the last read.
@@ -131,11 +159,43 @@ final class ComposioManifestReader {
             }
         }
 
+        // The full connectable catalog (schema v7+). Absent on older manifests —
+        // the picker then degrades to the curated ServiceCatalog. Entries are
+        // deduped by slug (first wins: the list is usage-sorted).
+        var connectableToolkits: [ComposioConnectableToolkit] = []
+        var connectableToolkitLogos: [String: String] = [:]
+        var seenConnectableSlugs = Set<String>()
+        if let rawConnectableToolkits =
+            manifestDictionary["connectable_toolkits"] as? [[String: Any]] {
+            for rawToolkit in rawConnectableToolkits {
+                guard let rawSlug = rawToolkit["slug"] as? String else { continue }
+                let slug = rawSlug.lowercased()
+                guard !slug.isEmpty, !seenConnectableSlugs.contains(slug) else { continue }
+                seenConnectableSlugs.insert(slug)
+
+                let rawName = (rawToolkit["name"] as? String) ?? ""
+                let displayName = rawName.isEmpty
+                    ? ServiceCatalog.humanizedDisplayName(fromToolkitSlug: slug)
+                    : rawName
+                let logoURLString = (rawToolkit["logo"] as? String).flatMap {
+                    $0.isEmpty ? nil : $0
+                }
+                connectableToolkits.append(ComposioConnectableToolkit(
+                    slug: slug, displayName: displayName, logoURLString: logoURLString
+                ))
+                if let logoURLString {
+                    connectableToolkitLogos[slug] = logoURLString
+                }
+            }
+        }
+
         return ComposioManifestState(
             manifestPresent: true,
             composioEnabled: composioEnabled,
             connectedToolkitSlugs: connectedSlugs,
-            toolkitLogos: toolkitLogos
+            toolkitLogos: toolkitLogos,
+            connectableToolkits: connectableToolkits,
+            connectableToolkitLogos: connectableToolkitLogos
         )
     }
 

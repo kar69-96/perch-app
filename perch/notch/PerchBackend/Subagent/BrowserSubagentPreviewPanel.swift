@@ -320,6 +320,7 @@ private struct BrowserSubagentPreviewView: View {
                 .foregroundColor(.white)
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
+                .textSelection(.enabled)
 
             bannerActionButton(title: "Done logging in", tint: DS.Colors.overlayCursorBlue) {
                 Task { [browserSubagentManager, runIdentifier = run.id] in
@@ -347,6 +348,7 @@ private struct BrowserSubagentPreviewView: View {
                 .foregroundColor(.white)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
+                .textSelection(.enabled)
 
             HStack(spacing: 8) {
                 bannerActionButton(title: "Approve", tint: .blue) {

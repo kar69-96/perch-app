@@ -1,0 +1,27 @@
+#!/bin/bash
+# Runs in each new perch-app worktree (devx create). Links the private agent
+# files in from the sibling perch-backend checkout. All three links are
+# gitignored: this repo is public and their targets are private.
+set -euo pipefail
+
+worktree="${DEVX_WORKTREE:-$(pwd)}"
+backend_agents="$(dirname "${DEVX_PRIMARY:-$worktree}")/perch-backend/app-internal"
+
+if [ ! -d "$backend_agents" ]; then
+  echo "devx setup: no $backend_agents; skipping the private agent links" >&2
+  exit 0
+fi
+
+link() {
+  local link_path="$1" target="$2"
+  [ -e "$link_path" ] || [ -L "$link_path" ] && return 0
+  mkdir -p "$(dirname "$link_path")"
+  ln -s "$target" "$link_path"
+  echo "devx setup: linked ${link_path#"$worktree"/} -> $target" >&2
+}
+
+relative_agents="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' \
+  "$backend_agents" "$worktree")"
+link "$worktree/.agents" "$relative_agents"
+link "$worktree/AGENTS.md" ".agents/AGENTS.md"
+link "$worktree/.claude/CLAUDE.md" "../.agents/AGENTS.md"

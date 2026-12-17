@@ -50,6 +50,15 @@ extension Notification.Name {
     /// Posted when the text-input surface is dismissed, so the notch window can
     /// relinquish keyboard focus (mirror of `.perchShowTextInput`).
     static let perchTextInputDidDismiss = Notification.Name("perchTextInputDidDismiss")
+    /// Posted while an Agents-tab text field is on stage (new-agent compose box
+    /// or a reply field), so the notch window can accept keystrokes. Mirror pair
+    /// of `.perchShowTextInput`/`.perchTextInputDidDismiss`, without the chat
+    /// composer's window-sizing and click-outside side effects.
+    static let perchAgentsInputFocusNeeded = Notification.Name("perchAgentsInputFocusNeeded")
+    static let perchAgentsInputFocusEnded = Notification.Name("perchAgentsInputFocusEnded")
+    /// Posted on a click in an Agents-tab field to re-apply the key-focus grant
+    /// without affecting the lifecycle refcount (idempotent).
+    static let perchAgentsInputFocusReassert = Notification.Name("perchAgentsInputFocusReassert")
     /// Posted to open the notch's tray (Shelf) page as a drop zone for query
     /// context — fired by the composer's "+" button.
     static let perchShowShelf = Notification.Name("perchShowShelf")
@@ -57,5 +66,14 @@ extension Notification.Name {
     /// gate or a connect-integration request). The front-end auto-opens the
     /// closed notch so the card is actually seen — the sidecar auto-denies a
     /// confirmation after ~120s, so an invisible ask is a denied ask.
+    ///
+    /// `object` is the `NotchViews` page the ask renders on, so the notch lands on
+    /// the page that can actually answer it (a connect request → `.agents`, where
+    /// it renders on the asking agent's stage). Defaults to `.home` when omitted.
     static let perchAgentAttentionRequired = Notification.Name("perchAgentAttentionRequired")
+
+    /// A meeting is 15 minutes away, or starting right now, and the notch should open
+    /// itself to show its alert. Posted by `NotchAlertAutoOpenScheduler`, which has
+    /// already cleared it against macOS Focus — a focused user is never interrupted.
+    static let perchNotchAlertAutoOpen = Notification.Name("perchNotchAlertAutoOpen")
 }

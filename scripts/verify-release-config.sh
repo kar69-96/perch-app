@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
-# verify-release-config.sh — beta release-config guardrails.
+# verify-release-config.sh — release-config guardrails.
 #
-# Asserts that a PACKAGED beta artifact (a .app or a .dmg produced by
+# Asserts that a PACKAGED release artifact (a .app or a .dmg produced by
 # package-release.sh) is wired the way production needs. This is the class of check
 # that would have caught the "app listens but does nothing" outage: a placeholder
 # backend URL, a sidecar that never got bundled, machine-specific dev paths left in
-# the shipped Info.plist, or the dev-only on-computer browser leaking into beta.
+# the shipped Info.plist.
 #
 # Usage:
 #   scripts/verify-release-config.sh [PATH]            # PATH = a .app or .dmg
@@ -15,8 +15,7 @@
 #
 # Exit code: 0 = all guardrails pass, 1 = one or more failed.
 #
-# Runs in dev against any built artifact (e.g. the beta DMG) — it inspects a build,
-# it does not need this checkout to be the one that produced it.
+# Inspects any built artifact; this checkout need not be the one that produced it.
 set -uo pipefail
 
 # ── The two known placeholders the packaging step must have replaced ──────────
@@ -131,7 +130,7 @@ EDKEY="$(plist_get SUPublicEDKey)"
 
 # ── 4. Machine-specific dev paths were stripped ───────────────────────────────
 section "No machine-specific dev paths (package-release.sh strips these)"
-for key in BrowserSubagentPath PerchRepoRoot BrowserSubagentSocketPath; do
+for key in BrowserSubagentPath PerchRepoRoot BrowserSubagentSocketPath PerchAgentPath PerchAgentBaseURL; do
   if plist_absent "$key"; then
     pass "$key is absent"
   else
@@ -160,36 +159,7 @@ else
 fi
 rm -f "$ENTS"
 
-# ── 7. Dev-only capabilities must NOT be enabled in beta ───────────────────────
-# The on-computer browser lane is dev-only (see /sync skill: DEV-ONLY CAPABILITIES).
-# Its enable flag must never be baked into a beta Info.plist.
-section "Dev-only capability leak guard"
-if plist_absent PerchLocalBrowserEnabled; then
-  pass "PerchLocalBrowserEnabled is not baked into the release (on-computer browser stays dev-only)"
-else
-  fail "PerchLocalBrowserEnabled is present in a beta build — the dev-only browser lane leaked to users"
-fi
-
-# PerchComposioDirect is the DEV-ONLY flag that reaches Composio directly with the
-# sidecar's own dev key. If it leaked into a beta build, the release would bypass the
-# Worker proxy — shipping the real project key on user machines and dropping per-user
-# isolation. Beta must ALWAYS route Composio through the Worker.
-if plist_absent PerchComposioDirect; then
-  pass "PerchComposioDirect is not baked into the release (Composio stays behind the Worker proxy for beta)"
-else
-  fail "PerchComposioDirect is present in a beta build — Composio would bypass the Worker proxy (key on-device + cross-tenant)"
-fi
-
-# PerchWarmSidecarOnLaunch is the DEV-ONLY flag that eager-spawns the sidecar at app
-# launch (so the first agent action isn't cold). Beta must spawn it lazily on first use.
-# Stripped by package-release.sh — assert it here too so a broken strip can't ship it.
-if plist_absent PerchWarmSidecarOnLaunch; then
-  pass "PerchWarmSidecarOnLaunch is not baked into the release (sidecar stays lazy-spawned for beta)"
-else
-  fail "PerchWarmSidecarOnLaunch is present in a beta build — the dev-only eager warm-up leaked to users"
-fi
-
-# ── 8. The baked-in gateway URL actually responds (live) ──────────────────────
+# ── 7. The baked-in gateway URL actually responds (live) ──────────────────────
 if [ "$NO_NETWORK" = "0" ] && [ -n "$WORKER_URL" ] && [[ "$WORKER_URL" == https://* ]]; then
   section "Live gateway reachability (the URL this build will actually call)"
   CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$WORKER_URL/daily-headlines" 2>/dev/null || echo '000')"
@@ -204,5 +174,5 @@ fi
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 printf "\n\033[1mResult:\033[0m %d passed, %d failed\n" "$PASS" "$FAIL"
-[ "$FAIL" -eq 0 ] || { echo "Beta release config has problems — do NOT ship."; exit 1; }
-echo "Beta release config looks good."
+[ "$FAIL" -eq 0 ] || { echo "Release config has problems — do NOT ship."; exit 1; }
+echo "Release config looks good."

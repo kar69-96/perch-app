@@ -24,7 +24,6 @@ struct ContentView: View {
     @ObservedObject var musicManager = MusicManager.shared
     @ObservedObject var batteryModel = BatteryStatusViewModel.shared
     @ObservedObject var brightnessManager = BrightnessManager.shared
-    @ObservedObject var volumeManager = VolumeManager.shared
     @State private var hoverTask: Task<Void, Never>?
     @State private var isHovering: Bool = false
     @State private var anyDropDebounceTask: Task<Void, Never>?
@@ -257,6 +256,11 @@ struct ContentView: View {
                         // staged context intact) if the "+" button opened the tray.
                         if newState == .closed {
                             textInput.restoreComposerAfterTray()
+                            // Closing the notch IS the user dismissing an agent's
+                            // finished-work card. Retire it to history (where its
+                            // "Open" button lives on) rather than leaving a stale
+                            // completed agent on the stage forever.
+                            companionManager.retireFinishedRunsAwaitingReview()
                         }
                     }
                     // The composer's "+" button opens the tray (Shelf) as a context
@@ -269,28 +273,47 @@ struct ContentView: View {
                         }
                     }
                     // A background agent needs an answer (confirmation gate /
-                    // connect-integration request): auto-open the closed notch on the
-                    // home view, where the card renders — an unseen confirmation is
-                    // auto-denied by the sidecar after ~120s. Skip while the composer
-                    // is active (mirrors doOpen's guard) or a system Focus is on; the
-                    // card still shows whenever the user opens the notch themselves.
+                    // connect-integration request): land on the page the ask renders
+                    // on — home for a confirmation, the Agents tab for a connect
+                    // request (it renders on the asking agent's stage) — and open the
+                    // notch if it's closed. An unseen confirmation is auto-denied by
+                    // the sidecar after ~120s. Skip while the composer is active
+                    // (mirrors doOpen's guard) or a system Focus is on; the card still
+                    // shows whenever the user opens the notch themselves.
                     .onReceive(
                         NotificationCenter.default.publisher(for: .perchAgentAttentionRequired)
-                    ) { _ in
-                        guard vm.notchState == .closed,
-                              !textInput.isActive,
+                    ) { notification in
+                        guard !textInput.isActive,
                               !companionManager.systemFocusStatusMonitor.isFocusActive
                         else { return }
-                        coordinator.currentView = .home
+                        // The poster names its page; older posts (no object) mean home.
+                        coordinator.currentView = notification.object as? NotchViews ?? .home
+                        guard vm.notchState == .closed else { return }
                         withAnimation(animationSpring) {
                             vm.open()
                         }
                     }
+                    // Focus turning off does NOT need to re-evaluate anything here: the
+                    // alert was kept through Focus (it just never opened the notch), and
+                    // NotchAlertAutoOpenScheduler is watching the same flag — a meeting
+                    // still inside its auto-open window opens the notch immediately.
                     .onChange(of: companionManager.systemFocusStatusMonitor.isFocusActive) { _, isFocusActive in
-                        if isFocusActive {
-                            companionManager.notchAlertCoordinator.clearCurrentAlertForSystemFocus()
-                        } else {
+                        if !isFocusActive {
                             companionManager.notchAlertCoordinator.refreshPresentation()
+                        }
+                    }
+                    // A meeting is 15 minutes out, or starting now: the notch opens
+                    // itself so the alert is seen without being asked for. Never fires
+                    // during Focus (the scheduler gates that), and never steals a notch
+                    // the user is typing into.
+                    .onReceive(
+                        NotificationCenter.default.publisher(for: .perchNotchAlertAutoOpen)
+                    ) { _ in
+                        guard !textInput.isActive else { return }
+                        coordinator.currentView = .home
+                        guard vm.notchState == .closed else { return }
+                        withAnimation(animationSpring) {
+                            vm.open()
                         }
                     }
                     .onHover { hovering in
@@ -345,6 +368,31 @@ struct ContentView: View {
                                 .alignment,
                                 performanceTime: .now
                             )
+                        }
+                    }
+                    // Voice activation must surface the listening bar no matter
+                    // which page the notch is open to (agents, shelf, settings…).
+                    // The voice live activity only renders on the CLOSED notch
+                    // (`isVoiceActivityVisible`), so collapse an open notch the
+                    // moment a voice session starts — from any trigger, not just
+                    // the push-to-talk hotkey.
+                    .onChange(of: companionManager.voiceState) { _, newState in
+                        if newState != .idle && vm.notchState == .open {
+                            withAnimation(animationSpring) {
+                                vm.close()
+                            }
+                        }
+                    }
+                    // The typed-input composer is likewise a closed-notch surface:
+                    // rendered into an open notch it replaces the header/tabs inside
+                    // the full open frame. Collapse an open notch the moment the
+                    // composer activates — from any trigger, not just the
+                    // double-Control hotkey — so the normal chat UI shows.
+                    .onChange(of: textInput.isActive) { _, isActive in
+                        if isActive && vm.notchState == .open {
+                            withAnimation(animationSpring) {
+                                vm.close()
+                            }
                         }
                     }
                     .onChange(of: vm.isBatteryPopoverActive) {
@@ -508,8 +556,6 @@ struct ContentView: View {
                                   icon: $coordinator.sneakPeek.icon,
                                   sendEventBack: { newVal in
                                       switch coordinator.sneakPeek.type {
-                                      case .volume:
-                                          VolumeManager.shared.setAbsolute(Float32(newVal))
                                       case .brightness:
                                           BrightnessManager.shared.setAbsolute(value: Float32(newVal))
                                       default:
@@ -549,6 +595,12 @@ struct ContentView: View {
                         NotchHomeView(
                             serviceConnectionOfferCoordinator: companionManager.serviceConnectionOfferCoordinator,
                             albumArtNamespace: albumArtNamespace
+                        )
+                    case .agents:
+                        NotchAgentsView(
+                            subagentManager: companionManager.browserSubagentManager,
+                            historyStore: companionManager.agentRunHistoryStore,
+                            connectionOfferCoordinator: companionManager.serviceConnectionOfferCoordinator
                         )
                     case .shelf:
                         ShelfView()
@@ -715,6 +767,10 @@ struct ContentView: View {
         // (typing, buttons). Don't let a stray tap on it expand the notch to the
         // full dashboard size and tear the composer down.
         if textInput.isActive { return }
+        // Same for the voice listening bar: while a voice session is active the
+        // closed notch IS the listening UI — a hover or stray tap must not
+        // expand the notch over it.
+        if companionManager.voiceState != .idle { return }
         // The open/close haptic is fired centrally from `.onChange(of: vm.notchState)`,
         // so it covers this path too without an explicit toggle here.
         withAnimation(animationSpring) {
@@ -778,6 +834,11 @@ struct ContentView: View {
         // still opens the notch (below), so this only repurposes the otherwise-unused
         // open-state down swipe.
         if vm.notchState == .open {
+            // Over content that scrolls itself (calendar, agent history), the swipe
+            // belongs to that content — scrolling a list must not fling open the
+            // Dashboard, just as scrolling up must not close the notch.
+            guard !vm.isHoveringScrollableContent else { return }
+
             // Launching the Dashboard demands a much longer, deliberate downward pull
             // than opening the notch — it must read as intentional, never accidental —
             // and releases with a firm haptic click once the swipe clears the higher
@@ -819,7 +880,7 @@ struct ContentView: View {
     }
 
     private func handleUpGesture(translation: CGFloat, phase: NSEvent.Phase) {
-        guard vm.notchState == .open && !vm.isHoveringCalendar else { return }
+        guard vm.notchState == .open && !vm.isHoveringScrollableContent else { return }
 
         withAnimation(animationSpring) {
             gestureProgress = (translation / Defaults[.gestureSensitivity]) * -20

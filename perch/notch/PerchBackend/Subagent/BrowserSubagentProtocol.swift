@@ -14,6 +14,11 @@ enum BrowserSubagentRequestMethod {
     static let status = "subagent.status"
     static let cancel = "subagent.cancel"
     static let confirm = "subagent.confirm"
+    // Answers a final send-review gate: the user's verdict on the exact outbound
+    // message (email / chat) a run is about to deliver to an external person.
+    // Carries the reviewId the matching event asked under, `approved`, and — on
+    // approval — the possibly-edited draft that is what actually sends.
+    static let sendReview = "subagent.sendReview"
     static let loginComplete = "subagent.loginComplete"
     // Answers a connection gate: the app has finished driving the connect popup(s)
     // for the toolkits the sidecar asked for (some connected, some maybe declined).
@@ -41,16 +46,36 @@ enum BrowserSubagentRequestMethod {
     static let recordStart = "record.start"
     static let recordStop = "record.stop"
     static let recordCancel = "record.cancel"
+    // One tick of a scheduled project: run its `run:` command once in the sidecar's
+    // sandbox. Outside the subagent lifecycle like `dashboard.fetch`, and for a sharper
+    // reason — it involves NO MODEL AT ALL. The agent ran once when the project was built
+    // to work out how to check the thing; this re-runs what it left behind, which is what
+    // makes a five-minute monitor affordable to leave running for a week.
+    static let projectRunEntrypoint = "project.runEntrypoint"
 }
 
 enum BrowserSubagentEventMethod {
     static let state = "subagent.state"
     static let frame = "subagent.frame"
     static let confirmRequest = "subagent.confirmRequest"
+    // The final send-review gate: the run paused with the exact draft of a message
+    // it is about to send to an external person (params carry "reviewId" +
+    // "draft"). The app previews it in the notch (editable in the review window),
+    // then answers with the sendReview request. Never trust-skipped.
+    static let sendReviewRequest = "subagent.sendReviewRequest"
     static let loginGate = "subagent.loginGate"
     // Asks the app to connect one or more Composio toolkits the task needs but the
     // user has not connected yet (params carry "toolkits": [slug]).
     static let connectionRequired = "subagent.connectionRequired"
+    // A human-readable step inside a long-running tool (params carry "description" and
+    // "family"). A build can take minutes; without this the notch shows a spinner and the
+    // user cannot tell progress from a hang.
+    static let progress = "subagent.progress"
+    // The model's spoken/summary text for the CURRENT loop turn, streamed live as it
+    // generates (params carry "turnIndex", "text" — the turn's text accumulated so
+    // far, never a delta — and "final"). A new turnIndex means REPLACE what is shown.
+    // Pure telemetry: the run's real outcome still arrives only via done/error/needsInput.
+    static let assistantText = "subagent.assistantText"
     static let done = "subagent.done"
     static let error = "subagent.error"
     // The model needs a free-form answer from the user before it can finish (the
@@ -72,6 +97,12 @@ enum BrowserSubagentEventMethod {
     // capture lifecycle; `recordFrame` streams a live preview JPEG of the recording
     // window; `recordSaved` carries the saved skill's slug/path/title; `recordError`
     // reports a synthesis failure.
+    // A project telling the USER something (sidecar → app), e.g. a monitor reporting that
+    // the thing it was watching changed. Unlike every subagent.* event, this carries NO
+    // subagentId: a scheduled project has no run. It must therefore be routed like the
+    // record.* family, not through `run(for:)` — which silently drops anything it cannot
+    // match to a live run.
+    static let notifyUser = "notify.user"
     static let recordState = "record.state"
     static let recordFrame = "record.frame"
     static let recordSaved = "record.saved"
@@ -133,10 +164,20 @@ enum BrowserSubagentEvent {
     case state(subagentId: String, state: BrowserSubagentState)
     case frame(subagentId: String, jpegBase64: String, timestamp: Double)
     case confirmRequest(subagentId: String, actionId: String, description: String, tier: String?)
+    // The run paused at the final send-review gate with the exact outbound draft.
+    // The app previews/edits it, then answers with the sendReview request.
+    case sendReviewRequest(subagentId: String, review: PendingBrowserSubagentSendReview)
     case loginGate(subagentId: String, message: String)
     // The task needs Composio toolkits the user hasn't connected. The app shows the
     // connect popup(s), then answers with connectionComplete.
     case connectionRequired(subagentId: String, toolkitSlugs: [String])
+    // One human-readable step inside a long-running tool ("Wrote convert.py", "Live at …").
+    // Shown live under the run's orb in the Agents tab.
+    case progress(subagentId: String, family: String, description: String)
+    // The model's live narration/summary text for one loop turn, streamed as it
+    // generates. `text` is the turn's text accumulated so far (never a delta), so
+    // handling it is a simple replace; `turnIndex` says which turn it belongs to.
+    case assistantText(subagentId: String, turnIndex: Int, text: String, final: Bool)
     case done(subagentId: String, handoffWindowReady: Bool, finalUrl: String?, resultSummary: String?, deliverableLabel: String?, toolCalls: [SubagentToolCall]?)
     case error(subagentId: String, message: String, toolCalls: [SubagentToolCall]?)
     // The task needs a free-form answer from the user (ask_user). The app speaks the
@@ -155,6 +196,10 @@ enum BrowserSubagentEvent {
     case dashboardSnapshot(subagentId: String, requestId: String)
     // Chrome record-and-replay events. These carry a `recordingId`, not a
     // `subagentId` — recording is independent of any subagent run.
+    /// A project's own message to the user. `isFailure` marks the "your scheduled job
+    /// broke" case, which must reach the user rather than being lost to a log — a monitor
+    /// believed to be running while it has silently errored for a week is worse than none.
+    case notifyUser(message: String, projectSlug: String, title: String, isFailure: Bool)
     case recordState(recordingId: String, state: ChromeRecordingState)
     case recordFrame(recordingId: String, jpegBase64: String)
     case recordSaved(recordingId: String, slug: String, path: String, title: String)
@@ -183,6 +228,12 @@ enum BrowserSubagentEvent {
             let tier = params["tier"] as? String
             return .confirmRequest(subagentId: subagentId, actionId: actionId, description: description, tier: tier)
 
+        case BrowserSubagentEventMethod.sendReviewRequest:
+            guard let review = PendingBrowserSubagentSendReview.from(
+                params: params, subagentId: subagentId
+            ) else { return nil }
+            return .sendReviewRequest(subagentId: subagentId, review: review)
+
         case BrowserSubagentEventMethod.loginGate:
             let message = params["message"] as? String ?? "A Chrome window is open — sign in, then continue."
             return .loginGate(subagentId: subagentId, message: message)
@@ -192,6 +243,28 @@ enum BrowserSubagentEvent {
             // manager can no-op rather than fail to parse.
             let toolkitSlugs = (params["toolkits"] as? [String]) ?? []
             return .connectionRequired(subagentId: subagentId, toolkitSlugs: toolkitSlugs)
+
+        case BrowserSubagentEventMethod.progress:
+            guard let description = (params["description"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !description.isEmpty else { return nil }
+            return .progress(
+                subagentId: subagentId,
+                family: params["family"] as? String ?? "",
+                description: description
+            )
+
+        case BrowserSubagentEventMethod.assistantText:
+            // An empty accumulated text is meaningless to render — skip it. `turnIndex`
+            // defaults to 0 for tolerance, and `final` to false, mirroring the
+            // decode-what-you-can posture of the other optional params here.
+            guard let text = params["text"] as? String, !text.isEmpty else { return nil }
+            return .assistantText(
+                subagentId: subagentId,
+                turnIndex: params["turnIndex"] as? Int ?? 0,
+                text: text,
+                final: params["final"] as? Bool ?? false
+            )
 
         case BrowserSubagentEventMethod.done:
             let handoffWindowReady = params["handoffWindowReady"] as? Bool ?? false
@@ -249,6 +322,15 @@ enum BrowserSubagentEvent {
         case BrowserSubagentEventMethod.dashboardSnapshot:
             guard let requestId = params["requestId"] as? String else { return nil }
             return .dashboardSnapshot(subagentId: subagentId, requestId: requestId)
+
+        case BrowserSubagentEventMethod.notifyUser:
+            guard let message = params["message"] as? String, !message.isEmpty else { return nil }
+            return .notifyUser(
+                message: message,
+                projectSlug: params["projectSlug"] as? String ?? "",
+                title: params["title"] as? String ?? "",
+                isFailure: params["isFailure"] as? Bool ?? false
+            )
 
         case BrowserSubagentEventMethod.recordState:
             guard let recordingId = params["recordingId"] as? String,
@@ -319,4 +401,79 @@ struct PendingBrowserSubagentConfirmation: Identifiable, Equatable {
     // The risk tier this action was gated under ("external" | "destructive"), so
     // the confirm banner can word the prompt by severity. nil when unclassified.
     let tier: String?
+}
+
+/// One attachment on an outbound message awaiting the user's send review.
+struct BrowserSubagentSendReviewAttachment: Identifiable, Equatable {
+    // Identity is the path (or the name when the sidecar sent no path) so SwiftUI
+    // lists stay stable when the user adds/removes entries around it.
+    var id: String { path ?? name }
+    let name: String
+    // The local file path the send will actually read; nil when the sidecar could
+    // only name the attachment (shown, but not re-addable if removed).
+    let path: String?
+}
+
+/// The exact outbound message a run paused on at the final send-review gate —
+/// the payload the user previews in the notch and may edit in the review window
+/// before anything sends. Mirrors the sidecar's `OutboundDraft`
+/// (safety/send_review.py).
+struct PendingBrowserSubagentSendReview: Identifiable, Equatable {
+    let id: String          // the sidecar's reviewId
+    let subagentId: String
+    // "email" | "chat" | "message" — chooses which fields the UI surfaces.
+    let channel: String
+    // The connected app the message leaves through ("gmail", "slack").
+    let appSlug: String
+    // The full operation slug ("GMAIL_SEND_EMAIL"), for tooltips/logging.
+    let actionSlug: String
+    // The address the connected account authenticates as — the editor's FROM
+    // line. Display-only (a send can only leave through the connected account);
+    // nil when the sidecar's identity lookup was unavailable.
+    let fromAddress: String?
+    let to: [String]
+    let subject: String?
+    let body: String
+    let cc: [String]
+    let bcc: [String]
+    let attachments: [BrowserSubagentSendReviewAttachment]
+    // Which draft fields the sidecar can write edits back into. The editor only
+    // offers editing (and attachment add/remove) for fields listed here — an edit
+    // to anything else would be silently dropped by the sidecar.
+    let editableFields: Set<String>
+
+    /// Human-readable destination line ("vendor@example.com" / "#general" /
+    /// the app name when the operation carries no recipient).
+    var destinationDisplay: String {
+        to.isEmpty ? appSlug.capitalized : to.joined(separator: ", ")
+    }
+
+    /// Decodes the `subagent.sendReviewRequest` params, or nil when malformed.
+    static func from(params: [String: Any], subagentId: String) -> PendingBrowserSubagentSendReview? {
+        guard let reviewId = params["reviewId"] as? String,
+              let draft = params["draft"] as? [String: Any],
+              let body = draft["body"] as? String else { return nil }
+        let attachments = (draft["attachments"] as? [[String: Any]] ?? []).compactMap {
+            entry -> BrowserSubagentSendReviewAttachment? in
+            guard let name = entry["name"] as? String, !name.isEmpty else { return nil }
+            return BrowserSubagentSendReviewAttachment(
+                name: name, path: entry["path"] as? String
+            )
+        }
+        return PendingBrowserSubagentSendReview(
+            id: reviewId,
+            subagentId: subagentId,
+            channel: draft["channel"] as? String ?? "message",
+            appSlug: draft["appSlug"] as? String ?? "",
+            actionSlug: draft["actionSlug"] as? String ?? "",
+            fromAddress: draft["from"] as? String,
+            to: draft["to"] as? [String] ?? [],
+            subject: draft["subject"] as? String,
+            body: body,
+            cc: draft["cc"] as? [String] ?? [],
+            bcc: draft["bcc"] as? [String] ?? [],
+            attachments: attachments,
+            editableFields: Set(draft["editableFields"] as? [String] ?? [])
+        )
+    }
 }

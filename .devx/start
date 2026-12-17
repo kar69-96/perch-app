@@ -1,0 +1,5 @@
+#!/bin/bash
+# devx start: build this checkout and launch it as /Applications/Perch.app
+# against the production Worker. See scripts/build-perch.sh.
+set -euo pipefail
+exec "${DEVX_WORKTREE:-$(pwd)}/scripts/build-perch.sh" "$@"

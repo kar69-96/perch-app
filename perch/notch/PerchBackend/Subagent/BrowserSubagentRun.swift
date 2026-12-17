@@ -34,6 +34,20 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
     /// wrap-up can name what was done ("all done — i finished <task>…").
     let taskDescription: String
 
+    /// When this run object was created — the Agents tab shows elapsed time from
+    /// here as the run's live runtime.
+    let startedAt = Date()
+
+    /// Seed for the run's identity gradient (the Agents-tab orb). Defaults to the
+    /// run id, but a task started from the tab's compose page adopts the preview
+    /// orb the user was already looking at — the orb they typed to IS the agent.
+    var gradientSeed: String { gradientSeedOverride ?? id }
+    @Published private var gradientSeedOverride: String?
+
+    func adoptGradientSeed(_ seed: String) {
+        gradientSeedOverride = seed
+    }
+
     /// The originating turn's trace document. This run's lifecycle events and any
     /// AppleScript it executes are appended here so the turn that started the task
     /// captures everything the agent did, even after the user moves on.
@@ -49,6 +63,12 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
     @Published private(set) var subagentState: BrowserSubagentState = .spawning
     @Published private(set) var latestFrame: NSImage?
     @Published private(set) var pendingConfirmation: PendingBrowserSubagentConfirmation?
+    /// Set while the sidecar is paused at the FINAL send-review gate: it is about
+    /// to deliver a message to an external person (email / chat) and holds the
+    /// exact draft for the user to preview, edit, and approve or refuse. Nothing
+    /// sends until this is answered. The Agents-tab stage renders the compact
+    /// preview card; the review editor window edits the draft in full.
+    @Published private(set) var pendingSendReview: PendingBrowserSubagentSendReview?
     /// Set while the sidecar holds a headful Chrome window open for the user to sign
     /// into their accounts. The preview panel shows this and a "Done logging in"
     /// button that resolves the gate.
@@ -72,6 +92,15 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
     /// (e.g. "I couldn't complete that — …"). `CompanionManager` speaks/shows this
     /// so a failed task never ends silently. `nil` until the run errors.
     @Published private(set) var errorMessage: String?
+
+    /// The model's in-progress text for the CURRENT loop turn, streamed live from the
+    /// sidecar as it generates (`subagent.assistantText`). Replaced wholesale on every
+    /// event — the sidecar sends accumulated text, never deltas. `nil` until the first
+    /// turn produces text.
+    @Published private(set) var liveAssistantText: String?
+    /// Which model turn `liveAssistantText` belongs to; a new index means the text
+    /// restarted for the next turn.
+    private(set) var liveAssistantTextTurnIndex = -1
 
     /// True while the user is hovering THIS run's top-right swarm triangle. The
     /// cursor overlay (which polls the mouse, so it works regardless of window key
@@ -132,10 +161,30 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
         }
     }
 
-    /// True while this run is paused waiting for the user to approve a gated action
-    /// (the "needs you" state). Drives the amber treatment in the notch's agent UI.
+    /// True while this run is paused waiting on the user — to approve a gated action,
+    /// to review an outbound message at the final send gate, or to connect an app the
+    /// task needs (`connect_app`). All are the "needs you" state: the sidecar is
+    /// blocked until the user answers. Drives the amber treatment in the notch's
+    /// agent UI (orb glow, pager dot, page auto-select).
     var needsUserConfirmation: Bool {
         pendingConfirmation != nil
+            || pendingSendReview != nil
+            || pendingConnectionRequest != nil
+    }
+
+    /// True when this run produced a HARD OUTPUT the user can open — a document, a
+    /// page, a file (the sidecar only sets `finalUrl` for a create/write that returned
+    /// an artifact URL, never for a read). This is what earns a finished run a
+    /// lingering "Open" card on the Agents stage instead of going straight to history:
+    /// a run whose only output was a spoken sentence has nothing to open.
+    var producedDeliverable: Bool {
+        finalUrl != nil
+    }
+
+    /// A finished run still holding an unopened deliverable — the state the Agents tab
+    /// keeps on stage (with an Open button) until the user opens it or closes the notch.
+    var isAwaitingDeliverableReview: Bool {
+        subagentState == .done && producedDeliverable
     }
 
     /// The bundle identifier of the app this run is acting in, for the notch's
@@ -174,6 +223,33 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
         steps.append(AgentStep(label: label))
     }
 
+    /// Records one human-readable step reported by a long-running tool ("Wrote convert.py",
+    /// "Live at …"), from the sidecar's `subagent.progress` event.
+    ///
+    /// Needed because a `build` runs for minutes inside a SINGLE tool call: the run's state
+    /// stays `.working` the entire time, so without these the thread shows one frozen
+    /// "Working" and the user cannot tell progress from a hang.
+    func recordProgress(_ description: String) {
+        appendStep(description)
+    }
+
+    /// Updates the model's live in-progress text for the current loop turn, from the
+    /// sidecar's `subagent.assistantText` event. The text arrives ACCUMULATED (never a
+    /// delta) so this is a plain replace; a new `turnIndex` starts the next turn's text.
+    /// When a turn's text is `final`, it also lands in the status thread as a step, so
+    /// the narration persists after the live line moves on.
+    func updateLiveAssistantText(turnIndex: Int, text: String, final: Bool) {
+        liveAssistantTextTurnIndex = turnIndex
+        if final {
+            // The finished turn's text becomes a durable step; the live line clears so
+            // a LATER tool step is never shadowed by this turn's stale narration.
+            liveAssistantText = nil
+            appendStep(text)
+        } else {
+            liveAssistantText = text
+        }
+    }
+
     func update(state: BrowserSubagentState) {
         subagentState = state
         // The gate is over once the sidecar leaves login_gate (cancelled, errored,
@@ -209,6 +285,13 @@ final class BrowserSubagentRun: ObservableObject, Identifiable {
         pendingConfirmation = confirmation
         if confirmation != nil {
             appendStep("Needs you")
+        }
+    }
+
+    func setPendingSendReview(_ sendReview: PendingBrowserSubagentSendReview?) {
+        pendingSendReview = sendReview
+        if sendReview != nil {
+            appendStep("Waiting to send")
         }
     }
 
@@ -270,12 +353,19 @@ extension BrowserSubagentRun {
         task: String,
         steps stepLabels: [String],
         state: BrowserSubagentState,
-        foregroundApp: String? = nil
+        foregroundApp: String? = nil,
+        deliverable: (url: String, label: String)? = nil,
+        sendReview: PendingBrowserSubagentSendReview? = nil
     ) -> BrowserSubagentRun {
         let run = BrowserSubagentRun(id: id, taskDescription: task, runDocument: nil)
         run.steps = stepLabels.map { AgentStep(label: $0) }
         run.subagentState = state
         run.foregroundedAppBundleIdentifier = foregroundApp
+        if let deliverable {
+            run.finalUrl = URL(string: deliverable.url)
+            run.deliverableLabel = deliverable.label
+        }
+        run.pendingSendReview = sendReview
         return run
     }
 }

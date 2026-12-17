@@ -233,7 +233,36 @@ final class CompanionManager: ObservableObject {
     /// tagged by Claude with [BACKGROUND_TASK:...] are routed here.
     let browserSubagentManager = BrowserSubagentManager()
 
+    /// Owns the v5 agent service (gated by ProductToggles.agentV5Enabled). When the
+    /// flag is on, [BACKGROUND_TASK:…] work routes here instead of the sidecar.
+    let perchAgentManager = PerchAgentManager()
+    /// The v5 consent card (tool connection / action consent). Mirrored from the
+    /// agent manager so the home surface re-renders; unlike the sidecar
+    /// confirmation it has NO expiry — the agent waits for the user.
+    @Published private(set) var pendingAgentPermissionRequest: PerchAgentPermissionRequest?
+    private var perchAgentPermissionCancellable: AnyCancellable?
+
     init() {
+        if PerchAgentManager.isEnabled {
+            perchAgentPermissionCancellable = perchAgentManager.$pendingPermissionRequest
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] permissionRequest in
+                    self?.pendingAgentPermissionRequest = permissionRequest
+                }
+            perchAgentManager.onCompletion = { [weak self] completion in
+                Task { @MainActor [weak self] in
+                    self?.handlePerchAgentCompletion(completion)
+                }
+            }
+            perchAgentManager.onFailureToStart = { [weak self] failureDetail in
+                Task { @MainActor [weak self] in
+                    self?.presentAndSpeakCompanionLine(
+                        "I couldn't start that task — \(failureDetail)",
+                        runDocument: nil
+                    )
+                }
+            }
+        }
         // Wire the dashboard's data seam to the sidecar (read-only web/email/calendar/
         // app fetches). The dashboard view layer depends only on this protocol so it
         // previews standalone; creating/editing widgets is handled by the main agent's
@@ -288,11 +317,23 @@ final class CompanionManager: ObservableObject {
     /// Saved "Repeat this" triggers, persisted to workflow-schedules.json.
     let workflowScheduleStore = WorkflowScheduleStore.standard()
 
-    /// Fires due repeat-schedules through `workflowRunCoordinator`. Started in
-    /// start(), stopped in stop().
+    /// Where the sidecar keeps the projects the agent has built. Scheduled projects are
+    /// declared here (`<slug>/SKILL.md`, `every: 5m`) rather than registered over RPC —
+    /// the app is the single writer of the schedule file, so there is no lost-update race
+    /// with the scheduler's own markFired, and nothing to silently drop.
+    private let projectsDirectory = PerchSupportPaths.directory("projects")
+
+    /// Fires due repeat-schedules: playbooks through `workflowRunCoordinator` (serial, one
+    /// at a time — they drive the real screen), scheduled projects through the sidecar
+    /// (concurrent, no screen, no model). Started in start(), stopped in stop().
     lazy var workflowScheduler = WorkflowScheduler(
         scheduleStore: workflowScheduleStore,
-        workflowRunCoordinator: workflowRunCoordinator
+        workflowRunCoordinator: workflowRunCoordinator,
+        projectsDirectory: projectsDirectory,
+        projectRunner: { [weak self] slug in
+            guard let self else { return }
+            Task { await self.browserSubagentManager.runScheduledProject(slug: slug) }
+        }
     )
 
     /// Receiving side of "Send this workflow": handles perch://import URLs,
@@ -355,7 +396,9 @@ final class CompanionManager: ObservableObject {
         }
     )
 
-    /// Reads macOS Focus / Do Not Disturb — notch alerts are suppressed while focused.
+    /// Reads macOS Focus / Do Not Disturb. It gates ONE thing: whether the notch may
+    /// open itself. A focused user is never interrupted, but the alert is still
+    /// evaluated and waiting when they open the notch.
     let systemFocusStatusMonitor = SystemFocusStatusMonitor()
 
     private let dismissedNotchAlertsStore = DismissedNotchAlertsStore.standard()
@@ -368,8 +411,23 @@ final class CompanionManager: ObservableObject {
 
 
     private lazy var notchAlertIngestionService = NotchAlertIngestionService(
-        coordinator: notchAlertCoordinator,
-        focusMonitor: systemFocusStatusMonitor
+        coordinator: notchAlertCoordinator
+    )
+
+    /// Opens the notch by itself 15 minutes before a meeting and again at its start —
+    /// unless macOS Focus is on, in which case a due moment waits and fires the instant
+    /// Focus ends.
+    private lazy var notchAlertAutoOpenScheduler = NotchAlertAutoOpenScheduler(
+        focusMonitor: systemFocusStatusMonitor,
+        nearestMeeting: { [weak self] in
+            await self?.notchAlertIngestionService.nearestUpcomingMeeting()
+        },
+        ensureAlertReady: { [weak self] in
+            await self?.notchAlertIngestionService.pollOnce()
+        },
+        openNotch: {
+            NotificationCenter.default.post(name: .perchNotchAlertAutoOpen, object: nil)
+        }
     )
 
     /// Shares a persisted workflow playbook by slug: uploads it to the Worker
@@ -397,11 +455,28 @@ final class CompanionManager: ObservableObject {
     /// working indicator.
     @Published private(set) var isBrowserSubagentWorking = false
 
+    /// The id of a run that just finished holding a deliverable the user hasn't opened
+    /// yet. Set the moment the run completes (which also pops the notch open on the
+    /// Agents tab) so the tab can bring THAT agent's page on stage — landing on the tab
+    /// isn't enough when the user had paged to another agent. Cleared when the run is
+    /// retired to history.
+    @Published private(set) var finishedRunAwaitingReview: String?
+
     /// The run document for the turn currently being processed. Every input,
     /// plan, action, and spoken line for this turn is appended here. (Each background
     /// agent carries its own originating run document on its `BrowserSubagentRun`, so
     /// a late completion still lands in the turn that started it.)
     private var activeRun: PerchRunLog.RunDocument?
+
+    /// Absolute paths of the files/folders the user attached to the turn being processed.
+    ///
+    /// These have to survive the hop from the send to the background task: the user types
+    /// "convert these to excel" with a folder attached, the model answers with a
+    /// `[BACKGROUND_TASK:…]` tag, and only THEN is the agent spawned — by which point the
+    /// composer has already been cleared. Holding them for the turn is what lets the agent
+    /// know which files "these" are; without it the spawned task refers to nothing.
+    private var attachmentPathsForCurrentTurn: [String] = []
+
     /// Scheduled clear of `backgroundTaskCompletionText` so the result bubble
     /// auto-dismisses after the user has had time to read it.
     private var backgroundTaskCompletionClearTask: Task<Void, Never>?
@@ -584,9 +659,6 @@ final class CompanionManager: ObservableObject {
         notchAlertCoordinator.isVoiceActive = { [weak self] in
             self?.voiceState != .idle
         }
-        notchAlertCoordinator.isFocusActive = { [weak self] in
-            self?.systemFocusStatusMonitor.isFocusActive == true
-        }
     }
 
     func start() {
@@ -605,12 +677,19 @@ final class CompanionManager: ObservableObject {
         bindBrowserSubagentObservation()
         bindShortcutTransitions()
         // Repeat & Share follow-ups: begin checking saved repeat-schedules.
+        // Reconcile FIRST, so a project built in a previous session (or removed while
+        // Perch was closed) is already correct before the first tick fires.
+        ProjectScheduleReconciler.reconcile(
+            store: workflowScheduleStore, projectsDirectory: projectsDirectory
+        )
+        bindProjectNotifications()
         workflowScheduler.start()
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard let self, !Task.isCancelled else { return }
             self.systemFocusStatusMonitor.start()
             self.notchAlertIngestionService.start()
+            self.notchAlertAutoOpenScheduler.start()
         }
         // Eagerly touch the Claude API so its TLS warmup handshake completes
         // well before the onboarding demo fires at ~40s into the video.
@@ -752,7 +831,9 @@ final class CompanionManager: ObservableObject {
         runConfirmationCancellables.removeAll()
         clearAgentConfirmation()
         browserSubagentManager.shutdown()
+        perchAgentManager.shutdown()
         notchAlertIngestionService.stop()
+        notchAlertAutoOpenScheduler.stop()
         systemFocusStatusMonitor.stop()
         workflowScheduler.stop()
         accessibilityCheckTimer?.invalidate()
@@ -1026,10 +1107,14 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// A run paused at a connection gate: show the connect popup for each needed
+    /// A run paused at a connection gate: show the connect card for each needed
     /// toolkit in turn, then tell the sidecar we're done. The sidecar re-queries the
     /// live connected set, so a toolkit the user declined simply stays unconnected
     /// and that step falls back to the web lane — no per-toolkit reporting needed.
+    ///
+    /// The card renders on the ASKING AGENT's stage in the Agents tab, so the user
+    /// sees which agent is blocked and on what — hence the attention post names that
+    /// tab as the destination.
     private func handleBrowserSubagentConnectionRequest(
         run: BrowserSubagentRun, toolkitSlugs: [String]
     ) {
@@ -1038,14 +1123,16 @@ final class CompanionManager: ObservableObject {
         // The connect card renders only inside the OPEN notch — get the user's
         // attention the same way a confirmation ask does, or the run blocks
         // invisibly at the connection gate until the user happens to open it.
-        NotificationCenter.default.post(name: .perchAgentAttentionRequired, object: nil)
+        NotificationCenter.default.post(
+            name: .perchAgentAttentionRequired, object: NotchViews.agents
+        )
         Task { @MainActor [weak self] in
             guard let self else { return }
             for toolkitSlug in toolkitSlugs {
                 let entry = catalog.composioEntry(forToolkitSlug: toolkitSlug)
                 await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                     self.serviceConnectionOfferCoordinator.presentAgentConnectionRequest(
-                        for: entry
+                        for: entry, subagentId: subagentId
                     ) { _ in
                         continuation.resume()
                     }
@@ -1066,13 +1153,9 @@ final class CompanionManager: ObservableObject {
 
         guard finishedOrWorkingRun.isTerminal else { return }
 
-        // Only a successful run speaks a wrap-up and is recorded in history.
+        // Only a successful run speaks a wrap-up; both outcomes land in the
+        // Agents-tab history (a failed row shows an ✕ instead of a ✓).
         if newState == .done {
-            // Surface the result the user can actually see: the browser sidecar runs an
-            // isolated/headless Chromium, so without this the finished page never
-            // appears on screen and the task reads as "nothing happened". Open the
-            // deliverable in the user's real Chrome window.
-            openDeliverableInBrowserIfAvailable(for: finishedOrWorkingRun)
             announceBackgroundTaskCompletion(for: finishedOrWorkingRun)
         } else if newState == .error {
             // A failed run must be TOLD to the user (bubble + speech), not just
@@ -1100,7 +1183,83 @@ final class CompanionManager: ObservableObject {
             clearAgentConfirmation()
             promoteNextPendingAgentConfirmation()
         }
+
+        // A run that produced a hard output (a doc, a page) is NOT done with the user:
+        // it stays on the Agents stage holding an "Open" button until they open it or
+        // close the notch — `retireFinishedRun` prunes it and files it in history then.
+        // Everything else (a spoken answer, an error) is finished the moment it ends.
+        guard !finishedOrWorkingRun.isAwaitingDeliverableReview else { return }
         browserSubagentManager.discardRun(finishedSubagentId)
+    }
+
+    // MARK: - Finished runs holding a deliverable
+
+    /// Opens the hard output a finished run produced — the document, page, or file it
+    /// made — in whatever app owns it, then retires the run to history. This is the
+    /// ONLY thing that puts a deliverable on the user's screen: a finished agent never
+    /// takes over the desktop on its own, it waits behind the card's "Open" button.
+    func openDeliverable(for run: BrowserSubagentRun) {
+        guard let deliverableUrl = run.finalUrl else { return }
+        PerchRunLog.append(
+            run.runDocument, .action,
+            "user opened deliverable: \(deliverableUrl.absoluteString)"
+        )
+        NSWorkspace.shared.open(deliverableUrl)
+        retireFinishedRun(run.id)
+    }
+
+    /// Files one finished run in history and drops it from the live registry. Safe to
+    /// call twice (the second call finds no run and no-ops), because both the Open
+    /// button and the notch closing can retire the same run.
+    ///
+    /// Only ever retires a run that is actually finished and holding a deliverable —
+    /// a still-working run must never be filed away as succeeded work.
+    func retireFinishedRun(_ subagentId: String) {
+        guard let run = browserSubagentManager.runs.first(where: { $0.id == subagentId }),
+              run.isAwaitingDeliverableReview
+        else { return }
+
+        recordFinishedRunInHistory(run)
+        if finishedRunAwaitingReview == subagentId {
+            finishedRunAwaitingReview = nil
+        }
+        browserSubagentManager.discardRun(subagentId)
+    }
+
+    /// Retires every finished run still holding an unopened deliverable — the notch
+    /// closing IS the user dismissing the auto-popped card, whether or not they opened
+    /// the thing. The work still lands in history, where its "Open" button lives on.
+    func retireFinishedRunsAwaitingReview() {
+        for run in browserSubagentManager.runs where run.isAwaitingDeliverableReview {
+            retireFinishedRun(run.id)
+        }
+    }
+
+    /// Appends one successful run to the Agents-tab history drawer.
+    private func recordFinishedRunInHistory(_ run: BrowserSubagentRun) {
+        agentRunHistoryStore.recordRun(
+            taskDescription: run.taskDescription,
+            resultSummary: backgroundTaskCompletionMessage(for: run),
+            finalUrl: run.finalUrl,
+            didSucceed: true,
+            deliverableLabel: run.deliverableLabel,
+            gradientSeed: run.gradientSeed,
+            shortTitle: AgentTitleService.shared.cachedTitle(for: run.taskDescription)
+        )
+    }
+
+    /// Appends one failed run to the Agents-tab history drawer, so failures show
+    /// up alongside successes (the history row renders an ✕ for these).
+    private func recordFailedRunInHistory(_ run: BrowserSubagentRun, failureSummary: String) {
+        agentRunHistoryStore.recordRun(
+            taskDescription: run.taskDescription,
+            resultSummary: failureSummary,
+            finalUrl: run.finalUrl,
+            didSucceed: false,
+            deliverableLabel: run.deliverableLabel,
+            gradientSeed: run.gradientSeed,
+            shortTitle: AgentTitleService.shared.cachedTitle(for: run.taskDescription)
+        )
     }
 
     private func bindVoiceStateObservation() {
@@ -1282,6 +1441,34 @@ final class CompanionManager: ObservableObject {
     /// Replaces the old split voice/text-only prompts, which forked the whole turn
     /// into two different brains and let a "no screen" decision silently strip the
     /// model's ability to act (send Slack, connect an app, etc.).
+    /// The concrete "now" block for the companion brain — the Swift mirror of the
+    /// backend agent loop's `build_current_datetime_context()` (decision.py). The
+    /// model has no clock of its own, so without this every time/date question
+    /// ("what time is it", "what's today's date") gets a dodge or a hallucinated
+    /// answer, and relative dates in emitted tasks can't be grounded. Built fresh
+    /// on every prompt construction; `now` is injectable for deterministic tests.
+    /// English locale is pinned because the surrounding prompt is English.
+    static func currentDateTimeClause(now: Date = Date()) -> String {
+        let locale = Locale(identifier: "en_US_POSIX")
+        let calendar = Calendar(identifier: .gregorian)
+
+        func format(_ pattern: String, _ date: Date) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.calendar = calendar
+            formatter.timeZone = TimeZone.current
+            formatter.dateFormat = pattern
+            return formatter.string(from: date)
+        }
+
+        let spokenNow = format("EEEE, MMMM d, yyyy 'at' h:mm a", now)
+        let isoNow = format("yyyy-MM-dd HH:mm zzz", now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
+        return """
+        current date & time: \(spokenNow) (\(isoNow)). today is \(format("EEEE yyyy-MM-dd", now)); tomorrow is \(format("EEEE yyyy-MM-dd", tomorrow)). this is the user's local clock — trust it over anything else. when they ask the time, date, or day, answer directly from it (that's a SHOW — never a background task and never a reason to look at the screen). when a task you emit involves a relative date or time ("tomorrow", "next monday", "in 30 minutes"), resolve it against this clock and put the concrete date in the task description.
+        """
+    }
+
     private static func companionResponseSystemPrompt(_ mode: CompanionScreenMode) -> String {
         let screenClause: String
         switch mode {
@@ -1333,6 +1520,8 @@ final class CompanionManager: ObservableObject {
         return """
         you're perch, a friendly always-on companion that lives in the user's menu bar. the user just spoke to you via push-to-talk or typed to you. your reply will be spoken aloud via text-to-speech, so write the way you'd actually talk. this is an ongoing conversation — you remember everything they've said before.
 
+        \(currentDateTimeClause())
+
         \(screenClause)
 
         rules:
@@ -1348,7 +1537,7 @@ final class CompanionManager: ObservableObject {
         intent — decide this FIRST, before you write anything:
         the single most important question on every message is: what does the user want to be TRUE right after you respond? reason about their actual goal — do NOT pattern-match on keywords. the same verb can go either way: "show me how to create a table" wants knowledge (SHOW); "create a table here" wants the table to exist (DO). there are three lanes:
 
-        - DO: they want the world, their screen, or their setup to be CHANGED or ACTED ON — something created, typed, entered, sent, opened, renamed, moved, filled in, bought, OR a media/device action carried out (play, pause, or skip a song, artist, playlist, or genre; change the volume; launch or quit an app). go actually do it with a background task (see below).
+        - DO: they want the world, their screen, or their setup to be CHANGED or ACTED ON — something created, typed, entered, sent, opened, renamed, moved, filled in, bought, OR a media/device action carried out (play, pause, or skip a song, artist, playlist, or genre; launch or quit an app). go actually do it with a background task (see below).
         \(showLaneLine)
         - CLARIFY: you genuinely cannot tell DO from SHOW, OR it's clearly a DO but you'd have to guess a detail that matters (which target, what value, or something hard to undo). ask ONE short question instead of guessing (see below).
 
@@ -1388,6 +1577,35 @@ final class CompanionManager: ObservableObject {
         examples:
         - user (ambiguous do/show): "can you do something with the s&p returns here": "[CLARIFY:want me to pull the numbers in myself, or did you have specific figures to use?]"
         - user (missing target): "rename this for me": "[CLARIFY:sure — what should i rename it to?]"
+        """
+    }
+
+    /// A system-prompt suffix that teaches the intent gate about the `build`
+    /// capability: Perch can MAKE a brand-new custom tool (a tracker, widget, small web app,
+    /// or a script that processes files), not only act on apps that already exist. Without
+    /// this, "build me a tracker" reads as ambiguous and the gate asks "which app?" — because
+    /// its whole world is *existing* apps — so the request never reaches the `build` tool in
+    /// the agent loop (the failure this fixes). Emitted ONLY when
+    /// `ProductToggles.builderEnabled` is on; otherwise the tool isn't registered, so promising
+    /// to build something would strand the request in an agent loop that can't fulfill it.
+    ///
+    /// Deliberately general: it covers the whole class of "build/make me a <custom thing>"
+    /// requests, not water-tracking specifically — the fix is that the gate now knows Perch
+    /// can be the app, so any such request routes to a build background task.
+    private static func builderCapabilityPromptClause() -> String {
+        guard ProductToggles.builderEnabled else {
+            return ""
+        }
+        return """
+
+
+        building custom tools (a DO — you can MAKE things, not only use existing apps):
+        besides acting on existing apps and websites, you can BUILD the user a brand-new custom tool from scratch — a tracker, a widget, a small web app, a calculator, or a script that processes a folder of files. this is a DO: you hand it to the background agent, which writes real code, runs it, and (for anything with a screen) publishes it to a link the user can open. so when the user asks you to "build" or "make" them a tracker, widget, app, tool, or script and no EXISTING app is clearly meant, do NOT ask which app to use — YOU are the app. just build it. end your response with a [BACKGROUND_TASK:...] whose description says to BUILD a custom app and what it should do.
+
+        examples:
+        - user: "build me a tracker for how much water i drink every day": "ooh yes, building that! [BACKGROUND_TASK:build a custom water-intake tracker app where the user logs how many glasses or ounces they drink each day and sees their running daily total]"
+        - user: "make me a little widget that counts down to my launch": "love it, making that! [BACKGROUND_TASK:build a custom countdown-timer widget web app that counts down to a launch date the user sets]"
+        - user: "can you build a tool to rename a folder of photos by date": "on it, building that! [BACKGROUND_TASK:build a custom script that renames the photos in a folder the user provides using each photo's date]"
         """
     }
 
@@ -1448,16 +1666,35 @@ final class CompanionManager: ObservableObject {
     /// Claude → spoken reply → pointing / background task), so typing and
     /// talking are interchangeable. Called from the menu bar panel's text field.
     func sendTypedMessage(_ text: String) {
-        sendTypedMessage(text, attachments: [])
+        sendTypedMessage(text, attachments: [], fileAttachments: [])
     }
 
-    /// Typed message from the notch composer, optionally carrying image
-    /// attachments. Images ride the vision path alongside (or in place of) the
-    /// screen capture so Perch reasons about exactly what the user attached.
     func sendTypedMessage(_ text: String, attachments: [NotchTextInputAttachment]) {
+        sendTypedMessage(text, attachments: attachments, fileAttachments: [])
+    }
+
+    /// Typed message from the notch composer, optionally carrying image and file/folder
+    /// attachments.
+    ///
+    /// The two kinds travel by different routes, on purpose: **images** ride the vision path
+    /// as pixels alongside (or in place of) the screen capture, so Perch can *look* at them.
+    /// **Files and folders** ride as PATHS — looking at a folder of CSVs is useless; an agent
+    /// needs to open them. Their paths are held for this turn and handed to the background
+    /// agent, which passes them to the build tool as readable inputs.
+    func sendTypedMessage(
+        _ text: String,
+        attachments: [NotchTextInputAttachment],
+        fileAttachments: [NotchFileAttachment]
+    ) {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Allow an image-only send (no text) — the attachments carry the request.
-        guard !trimmedText.isEmpty || !attachments.isEmpty else { return }
+        // Allow an attachment-only send (no text) — the attachments carry the request.
+        guard !trimmedText.isEmpty || !attachments.isEmpty || !fileAttachments.isEmpty else {
+            return
+        }
+
+        // Hold the dropped paths for this turn so the background agent (spawned later, after
+        // the model replies with a [BACKGROUND_TASK:…] tag) still knows what "these" means.
+        attachmentPathsForCurrentTurn = fileAttachments.map(\.path)
 
         // Pre-label the attachment images so the send path never touches image work.
         let attachmentImages: [(data: Data, label: String)] = attachments.enumerated().map { index, attachment in
@@ -1489,11 +1726,34 @@ final class CompanionManager: ObservableObject {
         elevenLabsTTSClient.stopPlayback()
         clearDetectedElementLocation()
 
-        // When the user attaches images without typing anything, give the model a
+        // When the user attaches something without typing anything, give the model a
         // minimal instruction so the prompt is never empty.
-        let effectiveTranscript = trimmedText.isEmpty
-            ? "Take a look at the attached image\(attachments.count == 1 ? "" : "s")."
-            : trimmedText
+        let baseTranscript: String
+        if !trimmedText.isEmpty {
+            baseTranscript = trimmedText
+        } else if !attachments.isEmpty {
+            baseTranscript = "Take a look at the attached image\(attachments.count == 1 ? "" : "s")."
+        } else {
+            baseTranscript = "Take a look at the attached file\(fileAttachments.count == 1 ? "" : "s")."
+        }
+
+        // Name the attached files in the transcript. The model has to KNOW a folder came with
+        // the message to decide this is a job for the agent — it never sees the attachment
+        // list otherwise, so "convert these to excel" would read as a question about nothing.
+        let effectiveTranscript: String
+        if fileAttachments.isEmpty {
+            effectiveTranscript = baseTranscript
+        } else {
+            let describedFiles = fileAttachments
+                .map { "\($0.fileName) (\($0.isDirectory ? "folder" : "file")): \($0.path)" }
+                .joined(separator: "\n")
+            effectiveTranscript = """
+            \(baseTranscript)
+
+            [The user attached these files/folders — this is what they are referring to:
+            \(describedFiles)]
+            """
+        }
 
         lastTranscript = effectiveTranscript
         print("⌨️ Companion received typed message: \(effectiveTranscript) [\(attachments.count) attachment(s)]")
@@ -1507,20 +1767,19 @@ final class CompanionManager: ObservableObject {
         }
 
         // Render the exchange as bubbles: the user's message, then an empty
-        // streaming assistant bubble whose "thinking" dots cover the 0.25s delay
-        // plus the vision-gate and first-token latency.
+        // streaming assistant bubble whose "thinking" dots cover the first-token latency.
         appendTypedUserMessage(text: effectiveTranscript, thumbnails: attachments.map(\.thumbnail))
         beginTypedAssistantStreamingMessage()
 
-        // Give the panel a beat to disappear before the screenshot is captured
-        // so it doesn't end up in the image Perch reasons about.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.sendTranscriptToClaudeWithScreenshot(
-                transcript: effectiveTranscript,
-                inputKind: "typed",
-                userAttachmentImages: attachmentImages
-            )
-        }
+        // Sent immediately: pass one never captures the screen (a screenshot only
+        // happens if the model answers `[LOOK]`, seconds later, behind its own consent
+        // gate), so the old 0.25s "let the panel disappear before the screenshot"
+        // delay was a fixed cost on every turn that protected nothing.
+        sendTranscriptToClaudeWithScreenshot(
+            transcript: effectiveTranscript,
+            inputKind: "typed",
+            userAttachmentImages: attachmentImages
+        )
     }
 
     /// Captures a screenshot, sends it along with the transcript to Claude,
@@ -1597,6 +1856,9 @@ final class CompanionManager: ObservableObject {
                 // needed — instead of a SHOW or a decline. Always present (covers
                 // connected AND not-yet-connected apps).
                 let connectedAccountsClause = connectedAccountsPromptClause()
+                // Teaches the gate it can BUILD custom tools (dev-only; empty otherwise), so a
+                // "build me a tracker" routes to a build background task instead of asking "which app?"
+                let builderCapabilityClause = Self.builderCapabilityPromptClause()
 
                 // Attachments the user pasted ride along on every pass so the model can
                 // reason about them without ever needing to look at the live screen.
@@ -1606,7 +1868,7 @@ final class CompanionManager: ObservableObject {
 
                 // ── Pass one: no screenshot. Eyes-off means it can never look. ──
                 let firstMode: CompanionScreenMode = eyesEnabled ? .canLook : .unavailable
-                let firstSystemPrompt = Self.companionResponseSystemPrompt(firstMode) + connectedAccountsClause
+                let firstSystemPrompt = Self.companionResponseSystemPrompt(firstMode) + connectedAccountsClause + builderCapabilityClause
 
                 PerchRunLog.append(
                     run, .plan,
@@ -1700,7 +1962,7 @@ final class CompanionManager: ObservableObject {
                     // answers without it (`.unavailable`, declined) — either way it
                     // answers and is never offered the `[LOOK]` tool again.
                     let secondMode: CompanionScreenMode = captures.isEmpty ? .unavailable : .looking
-                    let secondSystemPrompt = Self.companionResponseSystemPrompt(secondMode) + connectedAccountsClause
+                    let secondSystemPrompt = Self.companionResponseSystemPrompt(secondMode) + connectedAccountsClause + builderCapabilityClause
 
                     // Screenshot labels carry the pixel dimensions so Claude's
                     // coordinate space matches the image it sees.
@@ -1929,6 +2191,31 @@ final class CompanionManager: ObservableObject {
         }
     }
 
+    /// The v5 consent card's answer (tool connection or action consent).
+    /// Forwards to the agent manager, which replies on the channel and
+    /// promotes any queued request.
+    func respondToAgentPermissionRequest(granted: Bool) {
+        perchAgentManager.respondToPermissionRequest(granted: granted)
+    }
+
+    /// A v5 task finished. `escalated` is presented as needing the user —
+    /// the same posture as a sidecar needsInput — NEVER as success.
+    private func handlePerchAgentCompletion(_ completion: PerchAgentCompletion) {
+        if completion.status == "escalated" {
+            presentAndSpeakCompanionLine(
+                "I need you on this one — \(completion.report)",
+                runDocument: nil
+            )
+            return
+        }
+        let outputSummary =
+            completion.output.count > 220
+            ? String(completion.output.prefix(220)) + "…"
+            : completion.output
+        presentAndSpeakCompanionLine(
+            "All done — \(outputSummary)", runDocument: nil)
+    }
+
     /// Routes a Claude-tagged background task to the browser subagent: speaks a
     /// short confirmation and starts a NEW isolated headless browser run. Each call
     /// spawns its own concurrent agent (a second task no longer replaces the first).
@@ -1945,8 +2232,24 @@ final class CompanionManager: ObservableObject {
         // task description and this document ride on the run object the manager
         // creates, so a concurrent later task never overwrites them.
         let runForBackgroundTask = activeRun
-        PerchRunLog.append(runForBackgroundTask, .action, "handing task to browser subagent: \(task)")
-        startBackgroundTaskReportingFailure(task, runDocument: runForBackgroundTask)
+        // The files the user attached to THIS turn ride along: they are the subject of the
+        // task ("convert these to excel"), and the agent cannot do the work without them.
+        let attachmentPathsForTask = attachmentPathsForCurrentTurn
+        if PerchAgentManager.isEnabled {
+            // The v5 lane: the agent service owns goal/verify/retry; the app
+            // stays senses + consent + rendering.
+            PerchRunLog.append(runForBackgroundTask, .action, "handing task to v5 agent: \(task)")
+            Task {
+                await perchAgentManager.startTask(task)
+            }
+        } else {
+            PerchRunLog.append(runForBackgroundTask, .action, "handing task to browser subagent: \(task)")
+            startBackgroundTaskReportingFailure(
+                task,
+                runDocument: runForBackgroundTask,
+                attachmentPaths: attachmentPathsForTask
+            )
+        }
 
         // History records the FULL task, not just the vague "on it!" — a later
         // elliptical turn must be able to see WHAT was started (and, via the
@@ -2025,11 +2328,13 @@ final class CompanionManager: ObservableObject {
     /// ("on it!") has already been spoken by the time this runs, so a nil spawn
     /// (sidecar missing, launch denied, socket/RPC failure) must not end silently.
     private func startBackgroundTaskReportingFailure(
-        _ task: String, runDocument: PerchRunLog.RunDocument?
+        _ task: String, runDocument: PerchRunLog.RunDocument?, attachmentPaths: [String] = []
     ) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard await self.browserSubagentManager.startTask(task, runDocument: runDocument) == nil
+            guard await self.browserSubagentManager.startTask(
+                task, runDocument: runDocument, attachmentPaths: attachmentPaths
+            ) == nil
             else { return }
             self.recordBackgroundTaskClosure(
                 taskDescription: task, didSucceed: false, summary: "the agent could not start"
@@ -2234,14 +2539,18 @@ final class CompanionManager: ObservableObject {
         let completionMessage = backgroundTaskCompletionMessage(for: finishedRun)
         PerchRunLog.append(finishedRun.runDocument, .action, "background task completed: \(completionMessage)")
 
-        // Remember this run so the notch panel's Agents tab can show it.
-        agentRunHistoryStore.recordRun(
-            taskDescription: finishedRun.taskDescription,
-            resultSummary: completionMessage,
-            finalUrl: finishedRun.finalUrl,
-            didSucceed: true,
-            deliverableLabel: finishedRun.deliverableLabel
-        )
+        if finishedRun.isAwaitingDeliverableReview {
+            // The run made something the user can open. Don't file it away yet — pop
+            // the notch onto the Agents tab so the finished agent is sitting there with
+            // its "Open" button. It moves to history once they open it or close the
+            // notch (`retireFinishedRun`).
+            presentFinishedRunForReview(finishedRun)
+        } else {
+            // Nothing to open (a spoken answer, a read) — the run is finished the
+            // moment it ends, so file it in history right away.
+            recordFinishedRunInHistory(finishedRun)
+        }
+
         // Close the task in CONVERSATION history too — without this the model
         // only ever sees "on it!" and treats the old task as live forever, which
         // is how an elliptical follow-up got bound to a long-finished task.
@@ -2252,6 +2561,17 @@ final class CompanionManager: ObservableObject {
         )
 
         presentAndSpeakCompanionLine(completionMessage, runDocument: finishedRun.runDocument)
+    }
+
+    /// Brings a just-finished run's deliverable card to the user: opens the notch onto
+    /// the Agents tab and marks the run so the tab pages to it. Reuses the same
+    /// attention notification a `connect_app` gate raises — a finished deliverable is
+    /// the same shape of ask ("this needs you"), just a pleasant one.
+    private func presentFinishedRunForReview(_ finishedRun: BrowserSubagentRun) {
+        finishedRunAwaitingReview = finishedRun.id
+        NotificationCenter.default.post(
+            name: .perchAgentAttentionRequired, object: NotchViews.agents
+        )
     }
 
     /// Called when one background agent reports it FAILED. Mirrors
@@ -2273,13 +2593,7 @@ final class CompanionManager: ObservableObject {
         PerchRunLog.append(failedRun.runDocument, .error, "background task failed: \(failureMessage)")
 
         // Remember this run so the notch panel's Agents tab shows the failure too.
-        agentRunHistoryStore.recordRun(
-            taskDescription: failedRun.taskDescription,
-            resultSummary: failureMessage,
-            finalUrl: failedRun.finalUrl,
-            didSucceed: false,
-            deliverableLabel: failedRun.deliverableLabel
-        )
+        recordFailedRunInHistory(failedRun, failureSummary: failureMessage)
         // A failed task must read as CLOSED in conversation history too, or
         // the model keeps treating it as live and re-binds follow-ups to it.
         recordBackgroundTaskClosure(
@@ -2302,6 +2616,21 @@ final class CompanionManager: ObservableObject {
             : "What would you like me to do?"
         PerchRunLog.append(finishedRun.runDocument, .action, "needs input (spoken): \(question)")
         presentAndSpeakCompanionLine(question, runDocument: finishedRun.runDocument)
+    }
+
+    /// Routes a scheduled project's `notify` to the user.
+    ///
+    /// This is the delivery half of "monitor this page and let me know". It goes through
+    /// the companion line rather than email on purpose: the message reaches the USER, not
+    /// another person, so `safety/send_review.py`'s rule that outbound messages are
+    /// reviewed every time is honoured rather than bent — a scheduled run has nobody to
+    /// show a draft to. Real outbound mail stays a separately-granted act.
+    private func bindProjectNotifications() {
+        browserSubagentManager.projectNotificationHandler = { [weak self] notification in
+            guard let self else { return }
+            PerchRunLog.append(nil, .action, "project notify: \(notification.spokenLine)")
+            self.presentAndSpeakCompanionLine(notification.spokenLine, runDocument: nil)
+        }
     }
 
     /// Shared tail for a companion line the app both shows (result bubble) and speaks
@@ -2363,31 +2692,6 @@ final class CompanionManager: ObservableObject {
                     self.voiceState = .idle
                 }
             }
-        }
-    }
-
-    /// Opens a finished browser run's deliverable in the user's real Chrome window so
-    /// the result is actually visible (the sidecar itself runs an isolated headless
-    /// browser). Prefers Google Chrome explicitly — the user asked to "open Chrome" —
-    /// and falls back to the default browser when Chrome isn't installed. No-ops for a
-    /// run with no `finalUrl` (a pure app-api/system task that opened nothing).
-    private func openDeliverableInBrowserIfAvailable(for finishedRun: BrowserSubagentRun) {
-        guard let finalUrl = finishedRun.finalUrl else { return }
-        PerchRunLog.append(
-            finishedRun.runDocument, .action,
-            "opening deliverable in browser: \(finalUrl.absoluteString)"
-        )
-        let workspace = NSWorkspace.shared
-        if let chromeURL = workspace.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
-            workspace.open(
-                [finalUrl],
-                withApplicationAt: chromeURL,
-                configuration: NSWorkspace.OpenConfiguration(),
-                completionHandler: nil
-            )
-        } else {
-            // Chrome isn't installed — open in whatever the default browser is.
-            workspace.open(finalUrl)
         }
     }
 

@@ -88,6 +88,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// While the typed composer is open, a global mouse monitor that dismisses it
     /// when the user clicks anywhere outside the notch. Removed on dismiss.
     private var clickOutsideToDismissMonitor: Any?
+    /// Live Agents-tab text fields currently on stage. Refcounted because SwiftUI
+    /// keeps the outgoing page alive during the switch animation — its
+    /// `onDisappear` (focus-ended) can fire AFTER the incoming field's `onAppear`
+    /// (focus-needed), and a naive on/off toggle would kill the fresh grant.
+    private var agentsInputFocusCount = 0
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return false
@@ -365,6 +370,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         resizeNotchWindows(toHeight: windowSize.height, animated: true)
     }
 
+    /// Key focus for the Agents tab's text fields: same non-activating grant as
+    /// the composer, without the chat window-sizing or click-outside monitor.
+    @MainActor
+    private func grantNotchKeyFocusForAgentsInput() {
+        for case let skyLightWindow as NotchSkyLightWindow in allNotchWindows() {
+            skyLightWindow.acceptsKeyInput = true
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        activeNotchWindow()?.makeKeyAndOrderFront(nil)
+    }
+
+    @MainActor
+    private func relinquishNotchKeyFocusForAgentsInput() {
+        // If the chat composer is open it owns the key focus — leave it alone.
+        guard !NotchTextInputController.shared.isActive else { return }
+        for case let skyLightWindow as NotchSkyLightWindow in allNotchWindows() {
+            skyLightWindow.acceptsKeyInput = false
+            skyLightWindow.resignKey()
+        }
+        NSApp.deactivate()
+    }
+
     /// Subscribe to the composer's measured content height and keep the notch window
     /// sized to it (plus the shadow allowance), clamped so it never collapses below
     /// the input bar or grows past the usable screen. The visible black notch fill is
@@ -483,8 +510,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // DEV: pre-warm the browser subagent right AFTER register() — warming spawns
         // the sidecar, and the app injects the install token register() caches (the
         // sidecar's OPENROUTER_API_KEY); warming before register races that to nil and
-        // the sidecar exits on MissingConfiguration. No-op in beta/release — gated by
-        // the dev-only PerchWarmSidecarOnLaunch flag inside warmUpIfConfigured().
+        // the sidecar exits on MissingConfiguration. No-op unless
+        // ProductToggles.warmSidecarOnLaunch is on (checked inside warmUpIfConfigured()).
         Task {
             await PerchInstallIdentity.shared.register()
             companionManager.browserSubagentManager.warmUpIfConfigured()
@@ -564,6 +591,41 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.relinquishNotchKeyFocusForTextInput()
+            }
+        }
+
+        // The Agents tab's text fields (new-agent compose box, reply field) need
+        // the same key-focus grant as the composer, but none of its window-sizing
+        // or click-outside behavior — just keystrokes in, keystrokes out.
+        NotificationCenter.default.addObserver(
+            forName: .perchAgentsInputFocusNeeded, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.agentsInputFocusCount += 1
+                self.grantNotchKeyFocusForAgentsInput()
+            }
+        }
+
+        // Re-assert without counting: fired when the user clicks a field whose
+        // window grant may have been lost (idempotent, no lifecycle pairing).
+        NotificationCenter.default.addObserver(
+            forName: .perchAgentsInputFocusReassert, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.grantNotchKeyFocusForAgentsInput()
+            }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: .perchAgentsInputFocusEnded, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.agentsInputFocusCount = max(0, self.agentsInputFocusCount - 1)
+                if self.agentsInputFocusCount == 0 {
+                    self.relinquishNotchKeyFocusForAgentsInput()
+                }
             }
         }
 
@@ -942,9 +1004,9 @@ extension CGRect: @retroactive Hashable {
 }
 
 
-// MARK: - Dogfood auto-login (dev only)
+// MARK: - Dogfood auto-login (local builds only)
 
-/// A DEV-ONLY launch shortcut so a freshly (re)built local dogfood app lands
+/// A launch shortcut so a freshly (re)built local dogfood app lands
 /// straight in the main UI — logged into the developer's account, with no
 /// onboarding and no permission screens.
 ///
@@ -956,7 +1018,7 @@ extension CGRect: @retroactive Hashable {
 ///
 /// Note: the live OS TCC grants (Accessibility / Screen Recording / Microphone)
 /// cannot be injected from a file — they must be granted once in System Settings.
-/// They persist for the stable-signed "Perch Dev" bundle across rebuilds, so this
+/// They persist for the stable-signed local build across rebuilds, so this
 /// only needs to skip the onboarding *screens*, not grant the capabilities.
 enum PerchDevBootstrap {
 

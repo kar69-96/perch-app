@@ -20,14 +20,6 @@ struct OpenNotchHUD: View {
             // Icon
             Group {
                 switch type {
-                case .volume:
-                    if icon.isEmpty {
-                        Image(systemName: SpeakerSymbol(value))
-                            .contentTransition(.interpolate)
-                    } else {
-                        Image(systemName: icon)
-                            .contentTransition(.interpolate)
-                    }
                 case .brightness:
                     Image(systemName: "sun.max.fill")
                         .contentTransition(.symbolEffect)
@@ -77,19 +69,8 @@ struct OpenNotchHUD: View {
         )
     }
     
-    func SpeakerSymbol(_ value: CGFloat) -> String {
-        switch(value) {
-            case 0: return "speaker.slash"
-            case 0...0.33: return "speaker.wave.1"
-            case 0.33...0.66: return "speaker.wave.2"
-            default: return "speaker.wave.3"
-        }
-    }
-    
     func updateSystemValue(_ newVal: CGFloat) {
         switch type {
-        case .volume:
-            VolumeManager.shared.setAbsolute(Float32(newVal))
         case .brightness:
             BrightnessManager.shared.setAbsolute(value: Float32(newVal))
         default:
@@ -99,7 +80,7 @@ struct OpenNotchHUD: View {
 }
 
 #Preview {
-    OpenNotchHUD(type: .constant(.volume), value: .constant(0.5), icon: .constant(""))
+    OpenNotchHUD(type: .constant(.brightness), value: .constant(0.5), icon: .constant(""))
         .environmentObject(ViewModel())
         .padding()
         .background(Color.gray)

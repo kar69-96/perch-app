@@ -37,7 +37,6 @@ struct PlaybackResponse: Decodable, Sendable {
     let imageSrc: String?
     let repeatMode: Int?
     let isShuffled: Bool?
-    let volume: Double?
 }
 
 // MARK: - WebSocket Message Types
@@ -46,7 +45,6 @@ enum WebSocketMessageType: String, Sendable {
     case videoChanged = "VIDEO_CHANGED"
     case playerStateChanged = "PLAYER_STATE_CHANGED"
     case positionChanged = "POSITION_CHANGED"
-    case volumeChanged = "VOLUME_CHANGED"
     case repeatChanged = "REPEAT_CHANGED"
     case shuffleChanged = "SHUFFLE_CHANGED"
 }
@@ -118,8 +116,6 @@ extension PlaybackResponse {
             default: break
             }
         }
-        
-        let volume = extractDouble(from: websocketData, key: "volume") ?? extractDouble(from: songData, key: "volume")
 
         return PlaybackResponse(
             isPaused: isPaused,
@@ -130,8 +126,7 @@ extension PlaybackResponse {
             songDuration: duration,
             imageSrc: imageSrc,
             repeatMode: repeatModeInt,
-            isShuffled: isShuffled,
-            volume: volume
+            isShuffled: isShuffled
         )
     }
     
@@ -145,8 +140,7 @@ extension PlaybackResponse {
             songDuration: songDuration,
             imageSrc: imageSrc,
             repeatMode: repeatMode,
-            isShuffled: isShuffled,
-            volume: volume
+            isShuffled: isShuffled
         )
     }
 }

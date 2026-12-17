@@ -1,4 +1,5 @@
 import AppKit
+import Defaults
 import SwiftUI
 
 /// Owns the browser subagent lifecycle on the app side.
@@ -27,6 +28,12 @@ final class BrowserSubagentManager: ObservableObject {
     /// it drives the `record.*` RPCs and forwards `record.*` events into here; the
     /// Agents-tab control observes this coordinator.
     let recordingCoordinator = ChromeRecordingCoordinator()
+
+    /// Receives a project's `notify` while nothing else is going on. Set by
+    /// CompanionManager, which owns the surfaces this can reach (the companion line, the
+    /// notch). A closure rather than a direct reference so this file stays ignorant of the
+    /// UI, exactly as it is for runs.
+    var projectNotificationHandler: ((ProjectNotification) -> Void)?
 
     private let processSupervisor = BrowserSubagentProcessSupervisor()
     private let ipcClient = BrowserSubagentIPCClient()
@@ -68,6 +75,42 @@ final class BrowserSubagentManager: ObservableObject {
                 id: "sa_demo0007", task: "Drafting vendor replies",
                 steps: ["Starting", "Connecting Gmail", "Working", "Finishing"],
                 state: .completing, foregroundApp: "com.apple.mail"
+            ),
+            // A run paused at the FINAL send-review gate: the compact preview card
+            // with Send / Don't send and the expandable review editor, inspectable
+            // with no sidecar.
+            .previewMock(
+                id: "sa_demo0005", task: "Email the venue about Friday",
+                steps: ["Starting", "Working", "Waiting to send"],
+                state: .working,
+                sendReview: PendingBrowserSubagentSendReview(
+                    id: "rev_preview1",
+                    subagentId: "sa_demo0005",
+                    channel: "email",
+                    appSlug: "gmail",
+                    actionSlug: "GMAIL_SEND_EMAIL",
+                    fromAddress: "you@gmail.com",
+                    to: ["events@fogline.example"],
+                    subject: "Availability for Friday evening — party of 12",
+                    body: "Hi there,\n\nI'm checking whether Fogline has availability this Friday from 7pm for a group of 12. We'd need a semi-private area if possible — happy to put down a deposit.\n\nCould you let me know what options and minimums look like?\n\nThanks!",
+                    cc: [],
+                    bcc: [],
+                    attachments: [],
+                    editableFields: ["to", "subject", "body", "cc", "bcc"]
+                )
+            ),
+            // A run that FINISHED holding a hard output: the state that keeps its card
+            // on the stage with an "Open Google Doc" button until the user opens it or
+            // closes the notch. Last, so the tab lands on it the way a real completion
+            // does.
+            .previewMock(
+                id: "sa_demo0009", task: "Write up the Q3 planning notes",
+                steps: ["Starting", "Working", "Created Google Doc"],
+                state: .done,
+                deliverable: (
+                    url: "https://docs.google.com/document/d/preview-mock/edit",
+                    label: "Google Doc"
+                )
             ),
         ]
     }
@@ -139,8 +182,16 @@ final class BrowserSubagentManager: ObservableObject {
     /// originating turn's trace doc; the agent's lifecycle and executed AppleScript
     /// are appended to it as the run progresses. Returns the spawned run, or `nil`
     /// if the spawn failed.
+    /// `attachmentPaths` are the files/folders the user handed to Perch with this task (a
+    /// folder dropped on the notch). They are the SUBJECT of the request — "convert these to
+    /// excel" cannot be executed without them — and reach the sidecar as readable inputs for
+    /// the build tool.
     @discardableResult
-    func startTask(_ task: String, runDocument: PerchRunLog.RunDocument? = nil) async -> BrowserSubagentRun? {
+    func startTask(
+        _ task: String,
+        runDocument: PerchRunLog.RunDocument? = nil,
+        attachmentPaths: [String] = []
+    ) async -> BrowserSubagentRun? {
         PerchRunLog.append(runDocument, .action, "subagent.startTask: \(task)")
         do {
             // Capture which native app the user is looking at BEFORE we touch the
@@ -169,6 +220,15 @@ final class BrowserSubagentManager: ObservableObject {
                 .filter { $0.kind == .composio }
                 .map { $0.toolkitSlug }
 
+            // The music player the user chose in onboarding (Settings → media
+            // controller). The `music` sidecar tool defaults to this when a "play
+            // music" task doesn't name an app, so "play some jazz" uses THEIR player,
+            // not a hardcoded one. Mapped to the tool's app vocabulary ("spotify" /
+            // "music"); for the ambiguous "Now Playing"/none choices we fall back to
+            // whichever player is actually playing right now, and send "" (no
+            // preference → the tool's own default) when even that is unknown.
+            let preferredMusicApp = Self.preferredMusicAppIdentifier()
+
             // The login gate is no longer requested up front: it fires reactively in
             // the sidecar only when a step hits a real auth wall mid-run.
             let result = try await ipcClient.sendRequest(
@@ -179,11 +239,15 @@ final class BrowserSubagentManager: ObservableObject {
                     "focusedApp": focusedApplicationName,
                     "focusedAppBundleIdentifier": focusedApplicationBundleIdentifier,
                     "connectableToolkits": connectableToolkitSlugs,
+                    "preferredMusicApp": preferredMusicApp,
                     // The current Daily Dashboard widgets, so a dashboard EDIT task can
                     // name the target widget by id ("my news widget" → a concrete id).
                     // Always embedded (it's small); only consulted if the planner routes
                     // this task to the dashboard family.
                     "dashboardWidgets": DashboardAgentApplier.shared.snapshot(),
+                    // Files/folders the user attached to this task. The sidecar surfaces them
+                    // as session facts and hands them to the build tool as readable inputs.
+                    "attachments": attachmentPaths,
                 ]
             )
             guard let subagentId = result["subagentId"] as? String else {
@@ -210,6 +274,33 @@ final class BrowserSubagentManager: ObservableObject {
             PerchRunLog.append(runDocument, .error, "subagent FAILED to start: \(error)")
             print("⚠️ Browser subagent failed to start: \(error)")
             return nil
+        }
+    }
+
+    /// The user's chosen music player, in the `music` sidecar tool's app vocabulary
+    /// ("spotify" / "music"), or "" when there is no clear preference (the tool then uses
+    /// its own default). Source of truth is the onboarding/Settings media-controller pick
+    /// (`Defaults[.mediaController]`); the ambiguous "Now Playing"/none choices resolve to
+    /// whichever supported player is actually playing right now, if any.
+    private static func preferredMusicAppIdentifier() -> String {
+        switch Defaults[.mediaController] {
+        case .spotify:
+            return "spotify"
+        case .appleMusic:
+            return "music"
+        // "Now Playing"/none/YouTube Music are not players the `music` tool can drive
+        // directly (it scripts Spotify or Music.app only), so resolve to whichever
+        // supported player is actually playing right now, else send no preference and
+        // let the tool fall back to its own default.
+        case .nowPlaying, .none, .youtubeMusic:
+            let activeBundleIdentifier = MusicManager.shared.bundleIdentifier ?? ""
+            if activeBundleIdentifier.contains("com.spotify.client") {
+                return "spotify"
+            }
+            if activeBundleIdentifier.contains("com.apple.Music") {
+                return "music"
+            }
+            return ""
         }
     }
 
@@ -262,6 +353,31 @@ final class BrowserSubagentManager: ObservableObject {
                 "actionId": confirmation.id,
                 "approved": approved,
             ]
+        )
+    }
+
+    /// Forwards a run's answer to its final send-review gate. `editedDraft` carries
+    /// the user's edits (only fields the review declared editable — the sidecar
+    /// writes them back into the outbound call before it sends); pass nil to send
+    /// the draft exactly as previewed. A disapproval declines the send and the
+    /// sidecar abandons the task rather than routing around the "no".
+    func respondToSendReview(
+        subagentId: String, approved: Bool, editedDraft: [String: Any]? = nil
+    ) async {
+        guard let activeRun = run(for: subagentId),
+              let sendReview = activeRun.pendingSendReview else { return }
+        activeRun.setPendingSendReview(nil)
+        var params: [String: Any] = [
+            "subagentId": subagentId,
+            "reviewId": sendReview.id,
+            "approved": approved,
+        ]
+        if approved, let editedDraft {
+            params["draft"] = editedDraft
+        }
+        _ = try? await ipcClient.sendRequest(
+            method: BrowserSubagentRequestMethod.sendReview,
+            params: params
         )
     }
 
@@ -354,6 +470,27 @@ final class BrowserSubagentManager: ObservableObject {
         return result["items"] as? [[String: Any]] ?? []
     }
 
+    /// Runs one tick of a scheduled project (its `run:` command, in the sidecar's sandbox).
+    ///
+    /// No model is involved — this is the cheap half of scheduled work, and keeping it
+    /// cheap is what makes a monitor something you can leave running for a week.
+    /// Fire-and-forget from the scheduler's point of view: a tick that fails reports itself
+    /// to the user through `notify.user`, so nothing here needs to await a result.
+    func runScheduledProject(slug: String) async {
+        do {
+            try await connectIfNeeded()
+            _ = try await ipcClient.sendRequest(
+                method: BrowserSubagentRequestMethod.projectRunEntrypoint,
+                params: ["slug": slug]
+            )
+        } catch {
+            // A tick that cannot even reach the sidecar is a transport problem, not a
+            // project problem; the next tick retries. Logged rather than surfaced so a
+            // sidecar restart does not spam the user.
+            WorkflowDebugLog.log("scheduler: project '\(slug)' tick failed: \(error)")
+        }
+    }
+
     /// Agent-driven importance filter for notch alerts. Returns at most one
     /// compact alert, or nil when nothing is urgent enough to surface.
     func sendNotchAlertEvaluate(
@@ -389,16 +526,14 @@ final class BrowserSubagentManager: ObservableObject {
 
     // MARK: - Private
 
-    /// DEV warm-up: eagerly spawn + connect the sidecar at app launch so the first
+    /// Warm-up: eagerly spawn + connect the sidecar at app launch so the first
     /// agent action doesn't pay the spawn/venv cost — the sidecar is already "up".
-    /// Gated by the dev-only Info.plist flag `PerchWarmSidecarOnLaunch` (set by
-    /// build-perch-dev.sh, stripped by package-release.sh), so BETA keeps spawning the
-    /// sidecar lazily on first use. Best-effort: on failure the normal lazy path in
+    /// Gated by `ProductToggles.warmSidecarOnLaunch`; off means the sidecar spawns
+    /// lazily on first use. Best-effort: on failure the normal lazy path in
     /// startTask() still applies. No Apple Events are sent by warming, so this never
     /// triggers a permission prompt on its own.
     func warmUpIfConfigured() {
-        let flag = AppBundleConfiguration.stringValue(forKey: "PerchWarmSidecarOnLaunch")
-        guard let flag, ["1", "true", "yes", "on"].contains(flag.lowercased()) else { return }
+        guard ProductToggles.warmSidecarOnLaunch else { return }
         Task { [weak self] in
             do { try await self?.connectIfNeeded() } catch {
                 print("⚠️ BrowserSubagentManager: sidecar warm-up failed (lazy path still applies): \(error)")
@@ -462,6 +597,38 @@ final class BrowserSubagentManager: ObservableObject {
                 PendingBrowserSubagentConfirmation(
                     id: actionId, subagentId: subagentId, description: description, tier: tier
                 )
+            )
+
+        case let .progress(subagentId, family, description):
+            guard let activeRun = run(for: subagentId) else { return }
+            // A build runs for minutes inside ONE tool call, so the run's state stays
+            // "working" the whole time. These steps are the only thing that distinguishes
+            // real progress from a hang — they become the live line under the run's orb.
+            activeRun.recordProgress(description)
+            PerchRunLog.append(activeRun.runDocument, .state, "\(family): \(description)")
+
+        case let .assistantText(subagentId, turnIndex, text, final):
+            guard let activeRun = run(for: subagentId) else { return }
+            // Live model text, streamed as the turn generates. Deliberately NOT logged
+            // per event (it fires many times a second while text streams); the turn's
+            // complete text is what the run document needs, so only `final` is logged.
+            activeRun.updateLiveAssistantText(turnIndex: turnIndex, text: text, final: final)
+            if final {
+                PerchRunLog.append(activeRun.runDocument, .state, "assistant: \(text)")
+            }
+
+        case let .sendReviewRequest(subagentId, review):
+            guard let activeRun = run(for: subagentId) else { return }
+            PerchRunLog.append(
+                activeRun.runDocument, .action,
+                "send-review gate: \(review.channel) via \(review.appSlug) to \(review.destinationDisplay)"
+            )
+            activeRun.setPendingSendReview(review)
+            // The preview card renders only inside the OPEN notch, on the asking
+            // agent's stage — get the user's attention the same way the connect
+            // gate does, or the run blocks invisibly until they happen to look.
+            NotificationCenter.default.post(
+                name: .perchAgentAttentionRequired, object: NotchViews.agents
             )
 
         case let .loginGate(subagentId, message):
@@ -568,6 +735,23 @@ final class BrowserSubagentManager: ObservableObject {
                     subagentId: subagentId, requestId: requestId, widgetId: widgetId, patch: patch
                 )
             }
+
+        case let .notifyUser(message, projectSlug, title, isFailure):
+            // Deliberately NOT `guard let activeRun = run(for: subagentId)` like the
+            // subagent.* arms above: a scheduled project has no run, so that prologue
+            // would silently drop every notification a monitor ever sends — the exact
+            // failure this feature exists to prevent. Routed like the record.* family.
+            WorkflowDebugLog.log(
+                "notify: '\(projectSlug)' → \(message)\(isFailure ? " [failure]" : "")"
+            )
+            projectNotificationHandler?(
+                ProjectNotification(
+                    message: message,
+                    projectSlug: projectSlug,
+                    title: title,
+                    isFailure: isFailure
+                )
+            )
 
         case .recordState, .recordFrame, .recordSaved, .recordError:
             // Chrome record-and-replay events are independent of any run — forward

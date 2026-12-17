@@ -13,13 +13,19 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
     case playPause
     case next
     case repeatMode
-    case volume
     case favorite
     case goBackward
     case goForward
     case none
 
     var id: String { rawValue }
+
+    /// Unknown raw values — a control removed in a later build — decode to an
+    /// empty slot, so one stale entry can't discard a saved layout.
+    init(from decoder: Decoder) throws {
+        let rawValue = try decoder.singleValueContainer().decode(String.self)
+        self = MusicControlButton(rawValue: rawValue) ?? .none
+    }
 
     static let defaultLayout: [MusicControlButton] = [
         .none,
@@ -39,7 +45,6 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
         .next,
         .repeatMode,
         .favorite,
-        .volume,
         .goBackward,
         .goForward
     ]
@@ -56,8 +61,6 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
             return "Next"
         case .repeatMode:
             return "Repeat"
-        case .volume:
-            return "Volume"
         case .favorite:
             return "Favorite"
         case .goBackward:
@@ -81,8 +84,6 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
             return "forward.fill"
         case .repeatMode:
             return "repeat"
-        case .volume:
-            return "speaker.wave.2.fill"
         case .favorite:
             return "heart"
         case .goBackward:

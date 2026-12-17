@@ -19,8 +19,8 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One image the user attached to a typed message. Image-only for now: the model
-/// receives these on the vision path alongside (or instead of) the screen capture.
+/// One image the user attached to a typed message. The model receives these on the
+/// vision path alongside (or instead of) the screen capture.
 struct NotchTextInputAttachment: Identifiable, Equatable {
     let id = UUID()
     /// Display name shown under the thumbnail (e.g. the original file name).
@@ -32,6 +32,29 @@ struct NotchTextInputAttachment: Identifiable, Equatable {
     let jpegData: Data
 
     static func == (lhs: NotchTextInputAttachment, rhs: NotchTextInputAttachment) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
+/// One file or FOLDER the user handed to Perch with a message — the thing they mean by
+/// "these" in "convert these to excel".
+///
+/// This is deliberately NOT an image attachment. An image rides the vision path as pixels,
+/// which is useless for a folder of CSVs: what an agent needs there is the PATH, so it can
+/// actually open the files. Before this existed, dropping a folder on the notch loaded it as
+/// an `NSImage`, got `nil`, and silently dropped it on the floor — the user watched their
+/// folder disappear into a request the agent could not answer.
+struct NotchFileAttachment: Identifiable, Equatable {
+    let id = UUID()
+    /// Display name shown in the composer's attachment row.
+    let fileName: String
+    /// The absolute path on disk. This is the payload — it goes to the sidecar, which passes
+    /// it to the build tool as a readable input.
+    let path: String
+    /// Folders get a different icon and read differently in the prompt ("a folder of files").
+    let isDirectory: Bool
+
+    static func == (lhs: NotchFileAttachment, rhs: NotchFileAttachment) -> Bool {
         lhs.id == rhs.id
     }
 }
@@ -49,6 +72,10 @@ final class NotchTextInputController: ObservableObject {
     /// Image attachments staged for the next send, in the order they were added.
     @Published private(set) var attachments: [NotchTextInputAttachment] = []
 
+    /// File/folder attachments staged for the next send. These carry PATHS (not pixels) and
+    /// are what an agent task actually operates on — e.g. the folder of CSVs the user dropped.
+    @Published private(set) var fileAttachments: [NotchFileAttachment] = []
+
     /// The composer's current rendered content height, reported by the composer view
     /// as its bubbles/attachments/input grow. The AppDelegate resizes the notch
     /// window to match so the notch grows to fit the chat thread. 0 when closed.
@@ -63,10 +90,11 @@ final class NotchTextInputController: ObservableObject {
 
     private init() {}
 
-    /// True when there is something worth sending (text or at least one image).
+    /// True when there is something worth sending (text, an image, or a file/folder).
     var canSend: Bool {
         !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !attachments.isEmpty
+            || !fileAttachments.isEmpty
     }
 
     // MARK: - Activation
@@ -91,6 +119,7 @@ final class NotchTextInputController: ObservableObject {
     func clearDraftAfterSend() {
         draftText = ""
         attachments = []
+        fileAttachments = []
     }
 
     /// Close the composer and clear the draft. Safe to call when already closed.
@@ -99,6 +128,7 @@ final class NotchTextInputController: ObservableObject {
         isActive = false
         draftText = ""
         attachments = []
+        fileAttachments = []
         measuredComposerContentHeight = 0
         NotificationCenter.default.post(name: .perchTextInputDidDismiss, object: nil)
     }
@@ -137,24 +167,34 @@ final class NotchTextInputController: ObservableObject {
 
     // MARK: - Attachments
 
-    /// Stage images out of dropped/pasted item providers (image data first, then a
-    /// file URL pointing at an image). Non-image providers are ignored. Shared by
-    /// the composer's drop/paste handlers and the tray's drop handler so both paths
-    /// use one implementation. Loading is async per provider.
+    /// Stage whatever the user dropped or pasted.
+    ///
+    /// Ordering matters, and it is the fix for a real bug: raw image DATA (a pasted
+    /// screenshot) becomes an image attachment, but a file URL is now resolved by what it
+    /// actually IS — an image file still rides the vision path, while anything else (a
+    /// folder, a .csv, a .zip) is kept as a FILE attachment carrying its path. Previously
+    /// every file URL was force-decoded as an `NSImage`, so a dropped folder silently
+    /// vanished and the user's "convert these" referred to nothing.
+    ///
+    /// Shared by the composer's drop/paste handlers and the tray's drop handler, so both
+    /// paths behave identically. Loading is async per provider.
     func ingest(providers: [NSItemProvider]) {
         for provider in providers {
-            if provider.canLoadObject(ofClass: NSImage.self) {
+            // A file URL is checked FIRST: an image on disk carries both representations, and
+            // we want the path-aware branch to decide which one it is, rather than letting
+            // `canLoadObject(NSImage)` swallow every file.
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = provider.loadObject(ofClass: URL.self) { fileURL, _ in
+                    guard let fileURL else { return }
+                    Task { @MainActor in
+                        self.addAttachment(fromFileURL: fileURL)
+                    }
+                }
+            } else if provider.canLoadObject(ofClass: NSImage.self) {
                 _ = provider.loadObject(ofClass: NSImage.self) { object, _ in
                     guard let image = object as? NSImage else { return }
                     Task { @MainActor in
                         self.addImageAttachment(image, fileName: "Pasted image")
-                    }
-                }
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                _ = provider.loadObject(ofClass: URL.self) { fileURL, _ in
-                    guard let fileURL else { return }
-                    Task { @MainActor in
-                        self.addImageAttachment(fromFileURL: fileURL)
                     }
                 }
             }
@@ -163,9 +203,44 @@ final class NotchTextInputController: ObservableObject {
 
     func removeAttachment(id: UUID) {
         attachments.removeAll { $0.id == id }
+        fileAttachments.removeAll { $0.id == id }
     }
 
-    /// Stage an image from a file on disk (used by the "+" picker and file drops).
+    /// Stage anything from disk: an image becomes a vision attachment, everything else — a
+    /// folder, a spreadsheet, an archive — becomes a file attachment carrying its path.
+    ///
+    /// A FOLDER is never treated as an image even if it somehow decodes, because the agent's
+    /// job is to open what's inside it.
+    func addAttachment(fromFileURL fileURL: URL) {
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(
+            atPath: fileURL.path, isDirectory: &isDirectory
+        )
+        guard exists else { return }
+
+        if !isDirectory.boolValue, let image = NSImage(contentsOf: fileURL) {
+            addImageAttachment(image, fileName: fileURL.lastPathComponent)
+            return
+        }
+        addFileAttachment(fileURL, isDirectory: isDirectory.boolValue)
+    }
+
+    /// Stage a file/folder path for the next send.
+    func addFileAttachment(_ fileURL: URL, isDirectory: Bool) {
+        guard fileAttachments.count < maximumAttachmentCount else { return }
+        let standardizedPath = fileURL.standardizedFileURL.path
+        // Dropping the same folder twice should stage it once, not twice.
+        guard !fileAttachments.contains(where: { $0.path == standardizedPath }) else { return }
+        fileAttachments.append(
+            NotchFileAttachment(
+                fileName: fileURL.lastPathComponent,
+                path: standardizedPath,
+                isDirectory: isDirectory
+            )
+        )
+    }
+
+    /// Stage an image from a file on disk (used by the "+" picker).
     /// Silently ignores anything that isn't a decodable image.
     func addImageAttachment(fromFileURL fileURL: URL) {
         guard let image = NSImage(contentsOf: fileURL) else { return }

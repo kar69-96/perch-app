@@ -63,6 +63,10 @@ struct NotchTextInputComposer: View {
                 attachmentThumbnailRow
             }
 
+            if !controller.fileAttachments.isEmpty {
+                fileAttachmentRow
+            }
+
             inputRow
         }
         .padding(.horizontal, 16)
@@ -198,13 +202,65 @@ struct NotchTextInputComposer: View {
             .help(attachment.fileName)
     }
 
+    // MARK: - File / folder attachments
+
+    /// Dropped files and folders, shown as chips rather than thumbnails.
+    ///
+    /// A folder has no meaningful preview image, and the user needs to see that Perch caught
+    /// the thing they dropped — otherwise "convert these" is a leap of faith. The chip names
+    /// it explicitly.
+    private var fileAttachmentRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(controller.fileAttachments) { fileAttachment in
+                    fileAttachmentChip(fileAttachment)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .frame(height: 34)
+    }
+
+    private func fileAttachmentChip(_ fileAttachment: NotchFileAttachment) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: fileAttachment.isDirectory ? "folder.fill" : "doc.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.75))
+
+            Text(fileAttachment.fileName)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.9))
+                .lineLimit(1)
+
+            Button {
+                controller.removeAttachment(id: fileAttachment.id)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursorOnHover()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(.white.opacity(0.10))
+        )
+        .help(fileAttachment.path)
+    }
+
     // MARK: - Actions
 
     private func submit() {
         guard controller.canSend else { return }
         let text = controller.draftText
         let attachments = controller.attachments
-        companionManager.sendTypedMessage(text, attachments: attachments)
+        let fileAttachments = controller.fileAttachments
+        companionManager.sendTypedMessage(
+            text, attachments: attachments, fileAttachments: fileAttachments
+        )
         // Keep the composer open as a persistent chat thread: clear the draft but
         // stay active and keyboard-focused so the user can read the reply and type
         // a follow-up. Escape / double-Control still fully dismiss.

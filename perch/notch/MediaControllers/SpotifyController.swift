@@ -23,10 +23,6 @@ class SpotifyController: MediaControllerProtocol {
         $playbackState.eraseToAnyPublisher()
     }
 
-    var supportsVolumeControl: Bool {
-        return true
-    }
-
     var supportsFavorite: Bool { false }
 
     private var notificationTask: Task<Void, Never>?
@@ -84,21 +80,13 @@ class SpotifyController: MediaControllerProtocol {
         await executeAndRefresh("set repeating to not repeating")
     }
     
-    func setVolume(_ level: Double) async {
-        let clampedLevel = max(0.0, min(1.0, level))
-        let volumePercentage = Int(clampedLevel * 100)
-        await executeCommand("set sound volume to \(volumePercentage)")
-        try? await Task.sleep(for: commandUpdateDelay)
-        await updatePlaybackInfo()
-    }
-    
     func isActive() -> Bool {
         NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == playbackState.bundleIdentifier }
     }
     
     func updatePlaybackInfo() async {
         guard let descriptor = try? await fetchPlaybackInfoAsync() else { return }
-        guard descriptor.numberOfItems >= 10 else { return }
+        guard descriptor.numberOfItems >= 9 else { return }
         
         let isPlaying = descriptor.atIndex(1)?.booleanValue ?? false
         let currentTrack = descriptor.atIndex(2)?.stringValue ?? "Unknown"
@@ -108,8 +96,7 @@ class SpotifyController: MediaControllerProtocol {
         let duration = (descriptor.atIndex(6)?.doubleValue ?? 0)/1000
         let isShuffled = descriptor.atIndex(7)?.booleanValue ?? false
         let isRepeating = descriptor.atIndex(8)?.booleanValue ?? false
-        let volumePercentage = descriptor.atIndex(9)?.int32Value ?? 50
-        let artworkURL = descriptor.atIndex(10)?.stringValue ?? ""
+        let artworkURL = descriptor.atIndex(9)?.stringValue ?? ""
         
         var state = PlaybackState(
             bundleIdentifier: "com.spotify.client",
@@ -123,8 +110,7 @@ class SpotifyController: MediaControllerProtocol {
             isShuffled: isShuffled,
             repeatMode: isRepeating ? .all : .off,
             lastUpdated: Date(),
-            artwork: nil,
-            volume: Double(volumePercentage) / 100.0
+            artwork: nil
         )
 
         if artworkURL == lastArtworkURL, let existingArtwork = self.playbackState.artwork {
@@ -186,11 +172,10 @@ class SpotifyController: MediaControllerProtocol {
                 set trackDuration to duration of current track
                 set shuffleState to shuffling
                 set repeatState to repeating
-                set currentVolume to sound volume
                 set artworkURL to artwork url of current track
-                return {playerState, currentTrackName, currentTrackArtist, currentTrackAlbum, trackPosition, trackDuration, shuffleState, repeatState, currentVolume, artworkURL}
+                return {playerState, currentTrackName, currentTrackArtist, currentTrackAlbum, trackPosition, trackDuration, shuffleState, repeatState, artworkURL}
             on error
-                return {false, "Unknown", "Unknown", "Unknown", 0, 0, false, false, 50, ""}
+                return {false, "Unknown", "Unknown", "Unknown", 0, 0, false, false, ""}
             end try
         end tell
         """

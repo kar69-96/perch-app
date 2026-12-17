@@ -29,8 +29,14 @@ class ViewModel: NSObject, ObservableObject {
     @Published var hideOnClosed: Bool = true
 
     @Published var edgeAutoOpenActive: Bool = false
-    @Published var isHoveringCalendar: Bool = false
+    /// How many scrollable regions of the open notch the cursor is inside
+    /// (calendar, agent history, …). Maintained by `.notchScrollRegion()`.
+    @Published var hoveredScrollRegions: Int = 0
     @Published var isBatteryPopoverActive: Bool = false
+
+    /// The cursor is over content that scrolls itself, so a wheel/trackpad swipe
+    /// is meant for that content — the notch's swipe gestures must stand down.
+    var isHoveringScrollableContent: Bool { hoveredScrollRegions > 0 }
 
     @Published var screenUUID: String?
 

@@ -12,7 +12,6 @@ import SwiftUI
 
 enum SneakContentType {
     case brightness
-    case volume
     case backlight
     case music
     case mic
@@ -212,12 +211,10 @@ class ViewCoordinator: ObservableObject {
             let contentType =
                 decodedData.type == "brightness"
                 ? SneakContentType.brightness
-                : decodedData.type == "volume"
-                    ? SneakContentType.volume
-                    : decodedData.type == "backlight"
-                        ? SneakContentType.backlight
-                        : decodedData.type == "mic"
-                            ? SneakContentType.mic : SneakContentType.brightness
+                : decodedData.type == "backlight"
+                    ? SneakContentType.backlight
+                    : decodedData.type == "mic"
+                        ? SneakContentType.mic : SneakContentType.brightness
 
             let formatter = NumberFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")

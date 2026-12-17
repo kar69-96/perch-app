@@ -1,0 +1,44 @@
+# macOS
+.DS_Store
+
+# Xcode / build products
+*.xcuserstate
+xcuserdata/
+build/
+DerivedData/
+
+# Packaging artifacts
+dist/
+releases/
+*.zip
+
+# Runtime state an app run from a checkout writes next to it
+support/
+logs/
+
+# Secrets & signing material — never tracked. Release values are injected at
+# package time (scripts/package-release.sh); the committed Info.plist carries
+# placeholders only.
+.env
+.env.*
+*.keychain-db
+*_ed25519_key
+*_ed25519_key.pub
+*.pem
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+id_rsa*
+*.secret
+install-identity.json
+dev-autologin.json
+*.dev.vars
+
+# Agent instructions: links into a private repo, created by .devx/setup
+/.agents
+/AGENTS.md
+/CLAUDE.md
+/.claude/CLAUDE.md
+/.claude/skills
+/.claude/settings.local.json
