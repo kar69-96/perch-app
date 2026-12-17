@@ -2,7 +2,7 @@
 //  NotchAccentColor.swift
 //  notch
 //
-//  Album-art accent helpers for notch action buttons (alert CTAs).
+//  Album-art accent helpers for notch action buttons (Daily Brief + alert CTAs).
 //
 
 import SwiftUI

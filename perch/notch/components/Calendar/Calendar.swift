@@ -367,11 +367,16 @@ private struct VerticalRevealCatcher: NSViewRepresentable {
 
 struct CalendarView: View {
     @EnvironmentObject var vm: ViewModel
+    @ObservedObject var notchAlertCoordinator: NotchAlertCoordinator
     @Environment(\.notchCalendarDisplayMode) private var notchCalendarDisplayMode
     @ObservedObject private var calendarManager = CalendarManager.shared
     @State private var selectedDate = Date()
     /// Tasks are hidden by default (just the big date); scrolling down reveals them.
     @State private var tasksRevealed = false
+
+    private var shouldShowDailyBriefButton: Bool {
+        !tasksRevealed && notchAlertCoordinator.currentAlert == nil
+    }
 
     var body: some View {
         let filteredEvents = EventListView.filteredEvents(
@@ -394,14 +399,22 @@ struct CalendarView: View {
                 dateCarousel(compact: true)
                 EventListView(events: calendarManager.events)
             } else {
-                // Default: just the big date, centred vertically in the column.
+                // Default: big date with Daily Brief directly beneath it in this column only.
                 Spacer(minLength: 0)
-                dateCarousel(compact: false)
-                    .frame(maxWidth: .infinity)
+                VStack(spacing: 5) {
+                    dateCarousel(compact: false)
+                    if shouldShowDailyBriefButton {
+                        DailyBriefButton()
+                            .padding(.top, 6)
+                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    }
+                }
+                .frame(maxWidth: .infinity)
                 Spacer(minLength: 0)
             }
         }
         .animation(.snappy(duration: 0.28, extraBounce: 0.08), value: tasksRevealed)
+        .animation(.spring(response: 0.38, dampingFraction: 0.8), value: shouldShowDailyBriefButton)
         .listRowBackground(Color.clear)
         // Connected: fixed 120 so the calendar never stretches the open-HUD row
         // (which was warping the music player's layout). Unconnected: let the
@@ -618,7 +631,14 @@ struct EventListView: View {
 }
 
 #Preview {
-    CalendarView()
+    CalendarView(
+        notchAlertCoordinator: NotchAlertCoordinator(
+            dismissedStore: DismissedNotchAlertsStore(
+                storageFileURL: URL(fileURLWithPath: "/tmp/preview-dismissed-notch-alerts.json")
+            ),
+            evaluator: BrowserSubagentManager()
+        )
+    )
     .frame(width: 215, height: 130)
     .background(.black)
     .environmentObject(ViewModel())
