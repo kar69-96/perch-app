@@ -129,7 +129,6 @@
 		9AB0C6BD2C73C9CB00F7CD30 /* NotchHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AB0C6BB2C73C9CB00F7CD30 /* NotchHomeView.swift */; };
 		AAF1C0012F00000100NOTCH01 /* NotchHomeCenterColumn.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAF1C0112F00000100NOTCH01 /* NotchHomeCenterColumn.swift */; };
 		AAF1C0022F00000100NOTCH02 /* NotchAlertContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAF1C0122F00000100NOTCH02 /* NotchAlertContentView.swift */; };
-		AAF1C0032F00000100NOTCH03 /* DailyBriefButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAF1C0132F00000100NOTCH03 /* DailyBriefButton.swift */; };
 		AAF1C0042F00000100NOTCH04 /* NotchAccentColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAF1C0142F00000100NOTCH04 /* NotchAccentColor.swift */; };
 		AAF1C0052F00000100NOTCH05 /* NotchScrollRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAF1C0152F00000100NOTCH05 /* NotchScrollRegion.swift */; };
 		B10348D92C74E56000475897 /* ConditionalModifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10348D82C74E56000475897 /* ConditionalModifier.swift */; };
@@ -318,7 +317,6 @@
 		9AB0C6BB2C73C9CB00F7CD30 /* NotchHomeView.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = NotchHomeView.swift; sourceTree = "<group>"; };
 		AAF1C0112F00000100NOTCH01 /* NotchHomeCenterColumn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchHomeCenterColumn.swift; sourceTree = "<group>"; };
 		AAF1C0122F00000100NOTCH02 /* NotchAlertContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchAlertContentView.swift; sourceTree = "<group>"; };
-		AAF1C0132F00000100NOTCH03 /* DailyBriefButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyBriefButton.swift; sourceTree = "<group>"; };
 		AAF1C0142F00000100NOTCH04 /* NotchAccentColor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchAccentColor.swift; sourceTree = "<group>"; };
 		AAF1C0152F00000100NOTCH05 /* NotchScrollRegion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchScrollRegion.swift; sourceTree = "<group>"; };
 		B10348D82C74E56000475897 /* ConditionalModifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConditionalModifier.swift; sourceTree = "<group>"; };
@@ -764,7 +762,6 @@
 				9AB0C6BB2C73C9CB00F7CD30 /* NotchHomeView.swift */,
 				AAF1C0112F00000100NOTCH01 /* NotchHomeCenterColumn.swift */,
 				AAF1C0122F00000100NOTCH02 /* NotchAlertContentView.swift */,
-				AAF1C0132F00000100NOTCH03 /* DailyBriefButton.swift */,
 				AAF1C0142F00000100NOTCH04 /* NotchAccentColor.swift */,
 				AAF1C0152F00000100NOTCH05 /* NotchScrollRegion.swift */,
 				14D570C52C5F38210011E668 /* Header.swift */,
@@ -1039,7 +1036,6 @@
 				9AB0C6BD2C73C9CB00F7CD30 /* NotchHomeView.swift in Sources */,
 				AAF1C0012F00000100NOTCH01 /* NotchHomeCenterColumn.swift in Sources */,
 				AAF1C0022F00000100NOTCH02 /* NotchAlertContentView.swift in Sources */,
-				AAF1C0032F00000100NOTCH03 /* DailyBriefButton.swift in Sources */,
 				AAF1C0042F00000100NOTCH04 /* NotchAccentColor.swift in Sources */,
 				AAF1C0052F00000100NOTCH05 /* NotchScrollRegion.swift in Sources */,
 				B172AAC02C95DA0B001623F1 /* InlineHUD.swift in Sources */,
