@@ -122,3 +122,23 @@ wait_for_warm_build() {
     fi
     rm -f "$pid_file"
 }
+
+# Keep one Perch build on disk. After a checkout builds, the other perch-app
+# checkouts' DerivedData (about 1.5 GB each) is deleted; the one left is what
+# devx create clones to warm a new worktree. A checkout with a build running
+# right now (another session, or a warm-up) is left alone. Release builds keep
+# their own DerivedData-release.
+prune_other_builds() {
+    local this_repo="$1" derived_data other_repo removed_count=0
+    for derived_data in "$(dirname "$this_repo")"/perch-app*/perch/build/DerivedData; do
+        [ -d "$derived_data" ] || continue
+        other_repo="${derived_data%/perch/build/DerivedData}"
+        [ "$other_repo" = "$this_repo" ] && continue
+        pgrep -f "$other_repo/perch/" >/dev/null && continue
+        rm -rf "$derived_data"
+        removed_count=$((removed_count + 1))
+    done
+    if [ "$removed_count" -gt 0 ]; then
+        echo "▶︎ Removed $removed_count other Perch build(s); only this one stays on disk."
+    fi
+}
