@@ -15,6 +15,13 @@ SAVED_NORMAL_APP="$DEVX_STATE_DIR/Perch-normal.app"
 # there) and outside the signed bundle, so it can change without re-signing.
 # Its .venv stays in place beside the source (BrowserSubagentProcessSupervisor).
 LIVE_SIDECAR_DIR="$DEVX_STATE_DIR/sidecar"
+# Preview builds (devx start, and the warm-up build devx create starts) stay
+# Release (see build-perch.sh, WHY RELEASE) but skip whole-module optimization:
+# a one-file edit rebuilds in ~10s instead of ~60s. -Onone alone would switch
+# Xcode to the Debug launcher-stub layout, so ENABLE_DEBUG_DYLIB=NO keeps one
+# real executable. Both builds must use the same settings to share a build.
+PREVIEW_BUILD_SETTINGS=(SWIFT_COMPILATION_MODE=singlefile SWIFT_OPTIMIZATION_LEVEL=-Onone
+                        ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO)
 SIDECAR_RSYNC_EXCLUDES=(
     --exclude '.venv/' --exclude '__pycache__/' --exclude '*.pyc'
     --exclude 'ms-playwright/' --exclude '.env' --exclude 'agent-profile/'
@@ -97,4 +104,21 @@ sync_live_sidecar() {
         rm -rf "$LIVE_SIDECAR_DIR/.venv"
     fi
     rsync -a --delete "${SIDECAR_RSYNC_EXCLUDES[@]}" "$sidecar_source/" "$LIVE_SIDECAR_DIR/"
+}
+
+# The warm-up build `devx create` starts in the background (.devx/setup).
+warm_build_pid_file() { echo "$1/perch/build/warm-build.pid"; }
+
+# Wait for a warm-up build in this checkout to finish: two builds can't share
+# one DerivedData at once.
+wait_for_warm_build() {
+    local pid_file pid
+    pid_file="$(warm_build_pid_file "$1")"
+    [ -f "$pid_file" ] || return 0
+    pid="$(cat "$pid_file")"
+    if kill -0 "$pid" 2>/dev/null; then
+        echo "▶︎ Waiting for the warm-up build to finish ($1/perch/build/warm-build.log)…"
+        while kill -0 "$pid" 2>/dev/null; do sleep 2; done
+    fi
+    rm -f "$pid_file"
 }
