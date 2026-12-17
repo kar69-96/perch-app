@@ -1,5 +1,62 @@
 #!/bin/bash
-# devx start: build this checkout and launch it as /Applications/Perch.app
-# against the production Worker. See scripts/build-perch.sh.
+# devx start: build this checkout, replace any running Perch with it (one Perch
+# at a time), then keep watching until Ctrl-C:
+#   agent (sidecar) file saved → synced into the running app; the next agent
+#                                 task uses it, no restart
+#   app (Swift/resources) saved → incremental rebuild (~10s) + relaunch
+# The first local build keeps your normal Perch; `devx restore` puts it back.
+# Every build talks to the production Worker. See scripts/build-perch.sh.
+#
+# Usage: devx start [--no-watch]
 set -euo pipefail
-exec "${DEVX_WORKTREE:-$(pwd)}/scripts/build-perch.sh" "$@"
+
+repo="${DEVX_WORKTREE:-$(git rev-parse --show-toplevel)}"
+# shellcheck source=../scripts/local-perch.sh
+source "$repo/scripts/local-perch.sh"
+sidecar_source="$(resolve_sidecar_source "$repo")"
+
+build_and_launch() {
+    PERCH_PREVIEW=1 PERCH_SIDECAR_SOURCE="$sidecar_source" "$repo/scripts/build-perch.sh"
+}
+
+change_stamp="$(mktemp -t devx-start)"
+trap 'rm -f "$change_stamp"' EXIT
+build_and_launch
+[ "${1:-}" = "--no-watch" ] && exit 0
+
+# Files newer than the stamp, in the app sources and the sidecar source.
+changed_app_file() {
+    find "$repo/perch" -path "$repo/perch/build" -prune -o -type f -newer "$change_stamp" \
+        \( -name '*.swift' -o -name '*.plist' -o -name '*.json' -o -name '*.strings' \
+           -o -name '*.xcstrings' -o -name '*.png' -o -name '*.pdf' -o -name '*.entitlements' \
+           -o -name 'project.pbxproj' \) -print -quit
+}
+changed_sidecar_file() {
+    [ -d "$sidecar_source" ] || return 0
+    find "$sidecar_source" \( -name .venv -o -name __pycache__ -o -name tests -o -name .pytest_cache \
+           -o -name .ruff_cache -o -name '*.egg-info' -o -name ms-playwright \) -prune \
+        -o -type f -newer "$change_stamp" ! -name '*.pyc' ! -name '.env' -print -quit
+}
+
+trap 'echo; echo "devx start: stopped watching. Perch keeps running; devx restore puts your normal Perch back."; exit 0' INT TERM
+echo "👀 Watching $repo/perch and $sidecar_source (Ctrl-C to stop)"
+while sleep 1; do
+    app_file="$(changed_app_file)"
+    sidecar_file="$(changed_sidecar_file)"
+    [ -z "$app_file$sidecar_file" ] && continue
+    sleep 1 # let a multi-file save land
+    touch "$change_stamp"
+    if [ -n "$app_file" ]; then
+        echo "▶︎ App changed (${app_file#"$repo"/}); rebuilding…"
+        started_seconds=$SECONDS
+        if build_and_launch; then
+            echo "✅ Relaunched in $((SECONDS - started_seconds))s"
+        else
+            echo "❌ Build failed; fix it and save again. The previous build stays running."
+        fi
+    else
+        sync_live_sidecar "$sidecar_source"
+        stop_sidecar
+        echo "✅ Agent updated (${sidecar_file#"$sidecar_source"/}); the next agent task runs the new code."
+    fi
+done

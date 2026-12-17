@@ -6,9 +6,10 @@ set -euo pipefail
 # against the production Worker, sidecar bundled into the app, installed to
 # /Applications/Perch.app, state in ~/.perch-support. No release is published.
 #
-# This replaces whatever is in /Applications/Perch.app (including a released
-# install) with this checkout's build. The bundle id stays app.perch.notch, so
-# it shares the released app's UserDefaults and ~/.perch-support state.
+# This replaces whatever is in /Applications/Perch.app with this checkout's
+# build. A normal (non-local) install is kept first, and `devx restore` puts it
+# back. The bundle id stays app.perch.notch, so it shares the released app's
+# UserDefaults and ~/.perch-support state.
 #
 # WHY RELEASE (not Debug): a Debug build splits into a launcher stub that
 # dlopen()s the real code, so macOS TCC attributes Accessibility / Screen
@@ -30,6 +31,11 @@ set -euo pipefail
 #                                 no sidecar found the build still runs, without
 #                                 the browser agent (the public-source case).
 #   PERCH_SKIP_BUILD=1            reuse an existing Release Perch.app
+#   PERCH_PREVIEW=1               what `devx start` sets: compile per file without
+#                                 optimization (a one-file edit rebuilds in ~10s
+#                                 instead of ~60s), and run the sidecar from
+#                                 ~/.perch-support/devx/sidecar instead of the
+#                                 bundle so agent edits apply without a rebuild
 #   PERCH_SIGN_KEYCHAIN_PASSWORD  perchdev keychain password (default: perch)
 #   PERCH_WORKFLOW_SHARE_CLIENT_SECRET
 #                                 real workflow-share secret (also read from
@@ -38,6 +44,8 @@ set -euo pipefail
 # =============================================================================
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=local-perch.sh
+source "$REPO_DIR/scripts/local-perch.sh"
 SIGN_IDENTITY="Perch Self Signed"
 KEYCHAIN="$HOME/Library/Keychains/perchdev.keychain-db"
 KEYCHAIN_PW="${PERCH_SIGN_KEYCHAIN_PASSWORD:-perch}"
@@ -49,22 +57,11 @@ DERIVED_DATA="$REPO_DIR/perch/build/DerivedData"
 SOURCE_APP="$DERIVED_DATA/Build/Products/Release/Perch.app"
 STAGING_DIR="$REPO_DIR/dist/staging-local"
 APP_COPY="$STAGING_DIR/Perch.app"
-INSTALL_APP="/Applications/Perch.app"
-BUNDLE_ID="app.perch.notch"
 
 # The sidecar lives in the private backend repo. A checkout named perch-app-<x>
 # pairs with perch-backend-<x> when that worktree exists; otherwise the primary
 # perch-backend checkout next to it.
-REPO_PARENT="$(dirname "$REPO_DIR")"
-REPO_NAME="$(basename "$REPO_DIR")"
-PAIRED_BACKEND="$REPO_PARENT/${REPO_NAME/perch-app/perch-backend}"
-if [ -n "${PERCH_SIDECAR_SOURCE:-}" ]; then
-    SIDECAR_SOURCE="$PERCH_SIDECAR_SOURCE"
-elif [ "$PAIRED_BACKEND" != "$REPO_DIR" ] && [ -f "$PAIRED_BACKEND/browser-subagent/run.sh" ]; then
-    SIDECAR_SOURCE="$PAIRED_BACKEND/browser-subagent"
-else
-    SIDECAR_SOURCE="$REPO_PARENT/perch-backend/browser-subagent"
-fi
+SIDECAR_SOURCE="$(resolve_sidecar_source "$REPO_DIR")"
 
 # ── Sanity: stable signing identity present ─────────────────────────────────
 if ! security find-certificate -c "${SIGN_IDENTITY}" >/dev/null 2>&1; then
@@ -78,10 +75,21 @@ security unlock-keychain -p "${KEYCHAIN_PW}" "${KEYCHAIN}" 2>/dev/null || true
 if [ "${PERCH_SKIP_BUILD:-0}" = "1" ] && [ -d "${SOURCE_APP}" ]; then
     echo "▶︎ PERCH_SKIP_BUILD=1 — reusing ${SOURCE_APP}"
 else
-    echo "▶︎ Building Perch (xcodebuild, Release)…"
+    # Preview builds stay Release (see WHY RELEASE) but skip whole-module
+    # optimization. -Onone alone would switch Xcode to the Debug launcher-stub
+    # layout, so ENABLE_DEBUG_DYLIB=NO keeps one real executable.
+    PREVIEW_BUILD_SETTINGS=()
+    build_flavor="Release"
+    if [ "${PERCH_PREVIEW:-0}" = "1" ]; then
+        PREVIEW_BUILD_SETTINGS=(SWIFT_COMPILATION_MODE=singlefile SWIFT_OPTIMIZATION_LEVEL=-Onone
+                                ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO)
+        build_flavor="Release, preview"
+    fi
+    echo "▶︎ Building Perch (xcodebuild, ${build_flavor})…"
     xcodebuild build -project "${PROJECT}" -scheme "${SCHEME}" -configuration Release \
         -derivedDataPath "${DERIVED_DATA}" \
-        -destination 'platform=macOS,arch=arm64' 2>&1 | grep -E "error:|BUILD SUCCEEDED|BUILD FAILED" | tail -10
+        -destination 'platform=macOS,arch=arm64' ${PREVIEW_BUILD_SETTINGS[@]+"${PREVIEW_BUILD_SETTINGS[@]}"} 2>&1 \
+        | grep -E "error:|BUILD SUCCEEDED|BUILD FAILED" | tail -10
 fi
 if [ ! -d "${SOURCE_APP}" ]; then
     echo "❌ Release app not found at ${SOURCE_APP}"
@@ -89,8 +97,7 @@ if [ ! -d "${SOURCE_APP}" ]; then
 fi
 
 echo "▶︎ Quitting any running Perch…"
-osascript -e 'quit app "Perch"' 2>/dev/null || true
-sleep 1
+quit_perch
 
 # ── 2. Stage a copy (the built product is left untouched) ────────────────────
 rm -rf "${STAGING_DIR}"
@@ -122,16 +129,19 @@ if [ -f "${SIDECAR_SOURCE}/run.sh" ]; then
     echo "▶︎ Bundling sidecar from ${SIDECAR_SOURCE} → Contents/Resources/browser-subagent…"
     DEST_SIDECAR="${APP_COPY}/Contents/Resources/browser-subagent"
     mkdir -p "${DEST_SIDECAR}"
-    rsync -a --delete \
-        --exclude '.venv/' --exclude '__pycache__/' --exclude '*.pyc' \
-        --exclude 'ms-playwright/' --exclude '.env' --exclude 'agent-profile/' \
-        --exclude '.pytest_cache/' --exclude '.ruff_cache/' --exclude 'tests/' \
-        --exclude '*.egg-info/' --exclude 'eval/' --exclude 'routing_eval/' \
-        "${SIDECAR_SOURCE}/" "${DEST_SIDECAR}/"
+    rsync -a --delete "${SIDECAR_RSYNC_EXCLUDES[@]}" "${SIDECAR_SOURCE}/" "${DEST_SIDECAR}/"
+    if [ "${PERCH_PREVIEW:-0}" = "1" ]; then
+        echo "▶︎ Live sidecar: ${LIVE_SIDECAR_DIR} (agent edits apply without a rebuild)"
+        sync_live_sidecar "${SIDECAR_SOURCE}"
+        plutil -replace BrowserSubagentPath -string "${LIVE_SIDECAR_DIR}" "${PLIST}"
+    fi
 else
     echo "⚠️  No sidecar at ${SIDECAR_SOURCE} — building WITHOUT the browser agent."
     echo "   Set PERCH_SIDECAR_SOURCE to a browser-subagent checkout to include it."
 fi
+
+# Mark it as a local build, so it is never mistaken for the normal install.
+plutil -replace "${LOCAL_BUILD_INFO_KEY}" -string "${REPO_DIR}" "${PLIST}"
 
 # ── 6. Re-sign with the stable identity (keeps TCC grants across rebuilds) ────
 echo "▶︎ Re-signing with the stable identity…"
@@ -140,19 +150,15 @@ codesign --force --deep --sign "${SIGN_IDENTITY}" --keychain "${KEYCHAIN}" \
 codesign --verify --deep --strict "${APP_COPY}" && echo "   signature verifies"
 
 # ── 7. Install to /Applications and launch from there ────────────────────────
+save_normal_perch
 echo "▶︎ Installing to ${INSTALL_APP}…"
 rm -rf "${INSTALL_APP}"
 cp -R "${APP_COPY}" "${INSTALL_APP}"
 rm -rf "${STAGING_DIR}"
 
-# PerchFreshInstallDetector treats a freshly written bundle as a fresh download
-# and wipes UserDefaults + install-identity.json — right for a real download,
-# wrong for a local rebuild (it would orphan the install id and its Composio
-# connections every build). Set the one-shot marker Sparkle sets before an
-# in-place update so the next launch keeps onboarding, sign-in and identity.
-INSTALL_STATE_PLIST="$HOME/Library/Preferences/${BUNDLE_ID}.install-state.plist"
-/usr/libexec/PlistBuddy -c "Add :pendingUpdateRelaunch bool true" "${INSTALL_STATE_PLIST}" 2>/dev/null \
-    || /usr/libexec/PlistBuddy -c "Set :pendingUpdateRelaunch true" "${INSTALL_STATE_PLIST}"
+# A local rebuild must not look like a fresh download (it would orphan the
+# install id and its Composio connections every build).
+mark_in_place_update
 
 echo "▶︎ Launching Perch…"
 open "${INSTALL_APP}"

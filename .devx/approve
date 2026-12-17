@@ -1,0 +1,40 @@
+#!/bin/bash
+# devx approve: you tried the change and want it shipped. Marks this change's
+# draft PRs ready for review: this repo's, and the paired worktree's
+# (perch-app-<x> ↔ perch-backend-<x>) when it is on the same branch. Merging is
+# yours, and merging ships nothing by itself.
+set -euo pipefail
+
+repo="${DEVX_WORKTREE:-$(git rev-parse --show-toplevel)}"
+branch="$(git -C "$repo" branch --show-current)"
+[ "$branch" = "main" ] && { echo "devx approve: run it in the change's worktree, not on main." >&2; exit 1; }
+
+name="$(basename "$repo")"
+case "$name" in
+    perch-app*) paired="$(dirname "$repo")/${name/perch-app/perch-backend}" ;;
+    perch-backend*) paired="$(dirname "$repo")/${name/perch-backend/perch-app}" ;;
+    *) paired="" ;;
+esac
+
+ready_count=0
+for checkout in "$repo" "$paired"; do
+    [ -n "$checkout" ] && [ -d "$checkout" ] || continue
+    [ "$(git -C "$checkout" branch --show-current)" = "$branch" ] || continue
+    pr="$(cd "$checkout" && gh pr view "$branch" --json url,isDraft -q '.url + " " + (.isDraft|tostring)' 2>/dev/null || true)"
+    if [ -z "$pr" ]; then
+        echo "⚠️  $(basename "$checkout"): no PR for $branch yet."
+        continue
+    fi
+    url="${pr% *}"
+    if [ "${pr##* }" = "true" ]; then
+        (cd "$checkout" && gh pr ready "$branch" >/dev/null)
+    fi
+    echo "✅ Ready to merge: $url"
+    ready_count=$((ready_count + 1))
+done
+[ "$ready_count" -gt 0 ] || exit 1
+
+echo
+echo "Merge is yours. After merging:"
+echo "  app changes reach users at the next devx release;"
+echo "  backend changes reach users when the Worker is deployed (before any app release that needs them)."
